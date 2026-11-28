@@ -13,13 +13,16 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 import pystray
-from PIL import Image, ImageDraw, ImageGrab
+from PIL import Image, ImageDraw, ImageGrab, ImageTk
 import winreg
 import ctypes
 from ctypes import wintypes
 import cv2
 import numpy as np
 import base64
+import json
+import time
+import winsound
 
 # Windows API
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -116,6 +119,52 @@ LOWER = np.array([5, 150, 150])
 UPPER = np.array([25, 255, 255])
 
 
+DEFAULT_CONFIG = {
+    "sound": "chime",          # off / system / chime
+    "check_interval": 1.5,     # 秒
+    "repeat_interval": 3,      # 分钟，0 表示不重复提醒
+}
+
+
+def config_path():
+    return os.path.join(app_dir(), "config.json")
+
+
+def load_config():
+    cfg = dict(DEFAULT_CONFIG)
+    try:
+        with open(config_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for k in DEFAULT_CONFIG:
+            if k in data:
+                cfg[k] = data[k]
+    except Exception:
+        pass
+    return cfg
+
+
+def save_config(cfg):
+    try:
+        with open(config_path(), "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception:
+        return False
+
+
+def play_sound(kind):
+    """播放提醒音：system 系统提示音 / chime 叮咚双音 / off 静音。"""
+    try:
+        if kind == "system":
+            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+        elif kind == "chime":
+            winsound.Beep(880, 160)
+            time.sleep(0.12)
+            winsound.Beep(660, 220)
+    except Exception:
+        pass
+
+
 def app_dir():
     if getattr(sys, "frozen", False):
         return os.path.dirname(sys.executable)
@@ -206,10 +255,10 @@ def _round_rect(canvas, x1, y1, x2, y2, r, fill, outline=""):
 def make_icon_image():
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    draw.ellipse((4, 4, 60, 60), fill=(66, 133, 244, 255), outline=(25, 75, 170, 255), width=3)
-    draw.line((32, 32, 32, 17), fill=(255, 255, 255, 255), width=4)
-    draw.line((32, 32, 45, 32), fill=(255, 255, 255, 255), width=4)
-    draw.ellipse((29, 29, 35, 35), fill=(255, 255, 255, 255))
+    draw.rounded_rectangle((6, 8, 58, 56), radius=10, fill=(33, 150, 243, 255), outline=(25, 118, 210, 255), width=2)
+    draw.polygon([(16, 18), (30, 22), (30, 46), (16, 42)], fill=(255, 255, 255, 255))
+    draw.polygon([(48, 18), (34, 22), (34, 46), (48, 42)], fill=(255, 255, 255, 255))
+    draw.line((32, 21, 32, 45), fill=(33, 150, 243, 255), width=2)
     return img
 
 
@@ -221,9 +270,17 @@ class ReminderApp:
         self.tray_icon = None
         self.current_popup = None
         self.prompt_active = False  # 题目弹窗当前是否存在
+        self.last_remind_time = 0.0
+        self.config = load_config()
 
         self.root = tk.Tk()
         self.root.title(f"{APP_NAME} v{VERSION}")
+        try:
+            self._icon_img = make_icon_image()
+            self._icon_photo = ImageTk.PhotoImage(self._icon_img)
+            self.root.iconphoto(True, self._icon_photo)
+        except Exception:
+            pass
         self.root.geometry("460x352")
         self.root.resizable(False, False)
         self.root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
@@ -247,15 +304,13 @@ class ReminderApp:
 
         self.root.configure(bg=BG)
 
-        # 顶部天蓝细条
-        top = tk.Canvas(self.root, width=460, height=4, highlightthickness=0, bd=0, bg=BLUE)
-        top.place(x=0, y=0)
-
         # 品牌区
         icon = tk.Canvas(self.root, width=46, height=46, highlightthickness=0, bd=0, bg=BG)
         icon.place(x=20, y=22)
         icon.create_oval(2, 2, 44, 44, fill=BLUE, outline="")
-        icon.create_text(23, 24, text="!", font=("Microsoft YaHei", 22, "bold"), fill="#ffffff")
+        icon.create_rectangle(13, 15, 33, 31, fill="#ffffff", outline="")
+        icon.create_line(23, 15, 23, 31, fill=BLUE, width=2)
+        icon.create_line(12, 33, 34, 33, fill="#ffffff", width=2)
         tk.Label(self.root, text="网课做题提醒", font=("Microsoft YaHei", 16, "bold"),
                  fg=TEXT, bg=BG).place(x=78, y=26)
         tk.Label(self.root, text="自动识别题目 · 及时提醒作答", font=("Microsoft YaHei", 9),
@@ -277,7 +332,8 @@ class ReminderApp:
         self._draw_lamp(False)
 
         self.status_title = tk.StringVar(value="正在监控中")
-        self.status_desc = tk.StringVar(value="每 1.5 秒检测一次，发现题目立即提醒")
+        _ci = self.config.get("check_interval", 1.5)
+        self.status_desc = tk.StringVar(value=f"每 {_ci} 秒检测一次，发现题目立即提醒")
         tk.Label(self.root, textvariable=self.status_title, font=("Microsoft YaHei", 13, "bold"),
                  fg=TEXT, bg=CARD).place(x=86, y=111)
         tk.Label(self.root, textvariable=self.status_desc, font=("Microsoft YaHei", 9),
@@ -307,7 +363,7 @@ class ReminderApp:
             activebackground=BLUE_DARK, activeforeground="#ffffff",
             relief=tk.FLAT, bd=0, cursor="hand2",
         )
-        self.remind_btn.place(x=20, y=244, width=200, height=42)
+        self.remind_btn.place(x=20, y=244, width=132, height=42)
         self.remind_btn.bind("<Enter>", lambda e: self.remind_btn.configure(bg=BLUE_DARK))
         self.remind_btn.bind("<Leave>", lambda e: self.remind_btn.configure(bg=BLUE))
 
@@ -318,7 +374,16 @@ class ReminderApp:
             relief=tk.FLAT, bd=0, cursor="hand2",
             highlightbackground=LINE, highlightthickness=1,
         )
-        self.tray_btn.place(x=240, y=244, width=200, height=42)
+        self.settings_btn = tk.Button(
+            self.root, text="设置", command=self.open_settings,
+            font=("Microsoft YaHei", 11), bg=CARD, fg="#5A6B7A",
+            activebackground="#F0F7FD", activeforeground=TEXT,
+            relief=tk.FLAT, bd=0, cursor="hand2",
+            highlightbackground=LINE, highlightthickness=1,
+        )
+        self.settings_btn.place(x=164, y=244, width=132, height=42)
+
+        self.tray_btn.place(x=308, y=244, width=132, height=42)
 
         tk.Label(self.root, text="关闭窗口最小化到托盘 · 右键托盘图标退出 · 仅弹窗无声音",
                  font=("Microsoft YaHei", 8), fg="#A9B8C4", bg=BG).place(x=20, y=304)
@@ -388,6 +453,7 @@ class ReminderApp:
             pass
 
     def show_popup(self):
+        play_sound(self.config.get("sound", "chime"))
         if self.current_popup is not None:
             try:
                 if self.current_popup.winfo_exists():
@@ -399,6 +465,10 @@ class ReminderApp:
         popup = tk.Toplevel(self.root)
         self.current_popup = popup
         popup.title("做题提醒")
+        try:
+            popup.iconphoto(True, self._icon_photo)
+        except Exception:
+            pass
         popup.resizable(False, False)
         popup.attributes("-topmost", True)
 
@@ -409,10 +479,6 @@ class ReminderApp:
         popup.configure(bg="#F7FBFF")
 
         BLUE = "#2196F3"
-        # 顶部细条
-        top = tk.Canvas(popup, width=420, height=4, highlightthickness=0, bd=0, bg=BLUE)
-        top.pack(fill=tk.X)
-
         body = tk.Frame(popup, bg="#FFFFFF")
         body.pack(fill=tk.BOTH, expand=True, padx=10, pady=(10, 10))
 
@@ -420,7 +486,9 @@ class ReminderApp:
         icon = tk.Canvas(body, width=48, height=48, highlightthickness=0, bd=0, bg="#FFFFFF")
         icon.place(x=24, y=20)
         icon.create_oval(2, 2, 46, 46, fill=BLUE, outline="")
-        icon.create_text(24, 25, text="!", font=("Microsoft YaHei", 22, "bold"), fill="#ffffff")
+        icon.create_rectangle(14, 16, 34, 32, fill="#ffffff", outline="")
+        icon.create_line(24, 16, 24, 32, fill=BLUE, width=2)
+        icon.create_line(13, 34, 35, 34, fill="#ffffff", width=2)
 
         tk.Label(body, text="做 题 提 醒", font=("Microsoft YaHei", 16, "bold"),
                  fg="#263238", bg="#FFFFFF").place(x=88, y=24)
@@ -456,7 +524,8 @@ class ReminderApp:
                     found = "发现题目" in data
                     self._draw_lamp(found)
                     self.status_title.set("发现题目，请及时作答！" if found else "正在监控中")
-                    self.status_desc.set("检测到老师发题，请立即作答" if found else "每 1.5 秒检测一次，发现题目立即提醒")
+                    _ci = self.config.get("check_interval", 1.5)
+                    self.status_desc.set("检测到老师发题，请立即作答" if found else f"每 {_ci} 秒检测一次，发现题目立即提醒")
                     self.badge.configure(
                         text="已发现题目" if found else "运行中",
                         fg="#FF7043" if found else "#2196F3",
@@ -490,16 +559,135 @@ class ReminderApp:
             except Exception:
                 pass
 
+            now = time.time()
             if detected and not self.prompt_active:
                 self.prompt_active = True
+                self.last_remind_time = now
                 self.msg_queue.put(("status", "状态：发现题目，请及时作答！"))
                 self.msg_queue.put(("remind", None))
+            elif detected and self.prompt_active:
+                # 同一道题未做，按设定间隔重复提醒
+                repeat_min = float(self.config.get("repeat_interval", 3) or 0)
+                if repeat_min > 0 and now - self.last_remind_time >= repeat_min * 60:
+                    self.last_remind_time = now
+                    self.msg_queue.put(("remind", None))
             elif not detected and self.prompt_active:
                 self.prompt_active = False
                 self.msg_queue.put(("status", "状态：监控中，未发现题目"))
                 self.msg_queue.put(("close_popup", None))
 
-            self.stop_event.wait(1.5)
+            try:
+                wait_sec = max(0.5, min(30.0, float(self.config.get("check_interval", 1.5))))
+            except Exception:
+                wait_sec = 1.5
+            self.stop_event.wait(wait_sec)
+
+    def open_settings(self):
+        """打开设置窗口。"""
+        if getattr(self, "_settings_win", None) is not None:
+            try:
+                if self._settings_win.winfo_exists():
+                    self._settings_win.lift()
+                    return
+            except Exception:
+                pass
+
+        win = tk.Toplevel(self.root)
+        self._settings_win = win
+        win.title("设置")
+        win.geometry("400x400")
+        win.resizable(False, False)
+        win.configure(bg="#F7FBFF")
+        try:
+            win.iconphoto(True, self._icon_photo)
+        except Exception:
+            pass
+        win.transient(self.root)
+        win.protocol("WM_DELETE_WINDOW", lambda: self._close_settings(win))
+
+        BLUE = "#2196F3"
+        TEXT = "#263238"
+        MUTED = "#7A8C9B"
+        CARD = "#FFFFFF"
+        LINE = "#E4EFF8"
+
+        tk.Label(win, text="设置", font=("Microsoft YaHei", 16, "bold"),
+                 fg=TEXT, bg="#F7FBFF").place(x=24, y=20)
+        tk.Label(win, text="调整提醒方式与检测节奏", font=("Microsoft YaHei", 9),
+                 fg=MUTED, bg="#F7FBFF").place(x=24, y=48)
+        sep = tk.Frame(win, bg=LINE, height=1)
+        sep.place(x=24, y=74, width=352)
+
+        # 声音设置
+        c1 = tk.Canvas(win, width=352, height=124, highlightthickness=0, bd=0, bg="#F7FBFF")
+        c1.place(x=24, y=90)
+        _round_rect(c1, 0, 0, 352, 124, 10, CARD)
+        tk.Label(win, text="提醒声音", font=("Microsoft YaHei", 11, "bold"),
+                 fg=TEXT, bg=CARD).place(x=40, y=102)
+        sound_var = tk.StringVar(value=self.config.get("sound", "chime"))
+        sounds = [("off", "关闭（静音）"), ("system", "系统提示音"), ("chime", "叮咚双音")]
+        for i, (val, label) in enumerate(sounds):
+            tk.Radiobutton(win, text=label, variable=sound_var, value=val,
+                           font=("Microsoft YaHei", 10), fg=TEXT, bg=CARD,
+                           activebackground=CARD, selectcolor="#E8F4FE",
+                           highlightthickness=0).place(x=56, y=128 + i * 26)
+
+        # 间隔设置
+        c2 = tk.Canvas(win, width=352, height=116, highlightthickness=0, bd=0, bg="#F7FBFF")
+        c2.place(x=24, y=226)
+        _round_rect(c2, 0, 0, 352, 116, 10, CARD)
+        tk.Label(win, text="检测间隔（秒）", font=("Microsoft YaHei", 10, "bold"),
+                 fg=TEXT, bg=CARD).place(x=40, y=238)
+        check_var = tk.StringVar(value=str(self.config.get("check_interval", 1.5)))
+        tk.Spinbox(win, from_=0.5, to=30.0, increment=0.5, textvariable=check_var,
+                   width=8, font=("Microsoft YaHei", 10),
+                   relief=tk.FLAT, highlightbackground=LINE, highlightthickness=1).place(x=270, y=234)
+        tk.Label(win, text="屏幕检测频率，越小反应越快", font=("Microsoft YaHei", 8),
+                 fg=MUTED, bg=CARD).place(x=40, y=262)
+
+        tk.Label(win, text="重复提醒间隔（分钟）", font=("Microsoft YaHei", 10, "bold"),
+                 fg=TEXT, bg=CARD).place(x=40, y=292)
+        repeat_var = tk.StringVar(value=str(self.config.get("repeat_interval", 3)))
+        tk.Spinbox(win, from_=0, to=60, increment=1, textvariable=repeat_var,
+                   width=8, font=("Microsoft YaHei", 10),
+                   relief=tk.FLAT, highlightbackground=LINE, highlightthickness=1).place(x=270, y=288)
+        tk.Label(win, text="题目未做时每隔多久再提醒一次，0 为不重复",
+                 font=("Microsoft YaHei", 8), fg=MUTED, bg=CARD).place(x=40, y=316)
+
+        # 试听 + 保存
+        def try_sound():
+            play_sound(sound_var.get())
+
+        def do_save():
+            try:
+                ci = float(check_var.get())
+                if ci < 0.5 or ci > 30:
+                    raise ValueError
+            except Exception:
+                ci = 1.5
+            try:
+                ri = float(repeat_var.get())
+                if ri < 0 or ri > 60:
+                    raise ValueError
+            except Exception:
+                ri = 3
+            self.config = {"sound": sound_var.get(), "check_interval": ci, "repeat_interval": ri}
+            save_config(self.config)
+            self._close_settings(win)
+
+        tk.Button(win, text="试听", command=try_sound, font=("Microsoft YaHei", 10),
+                  bg=CARD, fg="#5A6B7A", relief=tk.FLAT, bd=0, cursor="hand2",
+                  highlightbackground=LINE, highlightthickness=1).place(x=24, y=356, width=90, height=34)
+        tk.Button(win, text="保存", command=do_save, font=("Microsoft YaHei", 11, "bold"),
+                  bg=BLUE, fg="#ffffff", activebackground="#1976D2", activeforeground="#ffffff",
+                  relief=tk.FLAT, bd=0, cursor="hand2").place(x=286, y=356, width=90, height=34)
+
+    def _close_settings(self, win):
+        self._settings_win = None
+        try:
+            win.destroy()
+        except Exception:
+            pass
 
     def setup_tray(self):
         menu = pystray.Menu(
