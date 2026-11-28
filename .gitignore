@@ -1,0 +1,28 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
+
+# 开发与调试产物
+frames/
+*.png
+*.jpg
+popup_log.txt
+tpl_b64.txt
+tpl_code.txt
+
+# 测试数据与临时文件
+test_*.py
+probe_*.py
+capture_*.py
+dump_windows.py
+find_changes.py
+scan_ocr.py
+sniff_popup.py
+analyze_popup.py
+patch_detector.py
+preview_popup.py
+ocr_detector.py
+chi_sim.traineddata
+tpl_*.txt
