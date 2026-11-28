@@ -224,7 +224,7 @@ class ReminderApp:
 
         self.root = tk.Tk()
         self.root.title(f"{APP_NAME} v{VERSION}")
-        self.root.geometry("480x418")
+        self.root.geometry("460x352")
         self.root.resizable(False, False)
         self.root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
 
@@ -235,98 +235,93 @@ class ReminderApp:
         self.root.after(200, self.process_queue)
 
     def build_ui(self):
-        """现代卡片式主界面。"""
-        PRIMARY = "#667EEA"
-        PRIMARY2 = "#764BA2"
-        BG = "#F4F6FB"
+        """清爽天蓝桌面工具风格主界面。"""
+        BLUE = "#2196F3"
+        BLUE_DARK = "#1976D2"
+        BLUE_LIGHT = "#E8F4FE"
+        BG = "#F7FBFF"
         CARD = "#FFFFFF"
-        TEXT = "#2D3436"
-        MUTED = "#8A94A6"
-        GREEN = "#1DB98A"
-        RED = "#FF6B6B"
+        TEXT = "#263238"
+        MUTED = "#7A8C9B"
+        LINE = "#E4EFF8"
 
         self.root.configure(bg=BG)
 
-        # 顶部渐变横幅
-        header = tk.Canvas(self.root, width=480, height=104, highlightthickness=0, bd=0)
-        header.place(x=0, y=0)
-        for i in range(104):
-            r = int(0x66 + (0x76 - 0x66) * i / 104)
-            g = int(0x7E + (0x4B - 0x7E) * i / 104)
-            b = int(0xEA + (0xA2 - 0xEA) * i / 104)
-            header.create_line(0, i, 480, i, fill="#%02x%02x%02x" % (r, g, b))
-        header.create_oval(355, -45, 465, 65, fill="#ffffff", outline="")
-        header.create_oval(415, 45, 505, 135, fill="#ffffff", outline="")
-        header.create_oval(22, 27, 62, 67, fill="#ffffff", outline="")
-        header.create_text(42, 47, text="!", font=("Microsoft YaHei", 19, "bold"), fill=PRIMARY2)
-        header.create_text(76, 39, text="网课做题提醒", font=("Microsoft YaHei", 18, "bold"),
-                           fill="#ffffff", anchor="w")
-        header.create_text(76, 67, text="自动识别题目 · 及时提醒作答", font=("Microsoft YaHei", 9),
-                           fill="#ECE8FF", anchor="w")
-        header.create_text(455, 20, text="v" + VERSION, font=("Microsoft YaHei", 9),
-                           fill="#ECE8FF", anchor="e")
+        # 顶部天蓝细条
+        top = tk.Canvas(self.root, width=460, height=4, highlightthickness=0, bd=0, bg=BLUE)
+        top.place(x=0, y=0)
 
-        # 状态卡片（含阴影）
-        shadow = tk.Canvas(self.root, width=452, height=103, highlightthickness=0, bd=0, bg=BG)
-        shadow.place(x=15, y=113)
-        _round_rect(shadow, 4, 6, 448, 97, 14, "#E3E8F2")
-        card1 = tk.Canvas(self.root, width=452, height=103, highlightthickness=0, bd=0, bg=BG)
-        card1.place(x=14, y=111)
-        _round_rect(card1, 4, 4, 448, 95, 14, CARD)
+        # 品牌区
+        icon = tk.Canvas(self.root, width=46, height=46, highlightthickness=0, bd=0, bg=BG)
+        icon.place(x=20, y=22)
+        icon.create_oval(2, 2, 44, 44, fill=BLUE, outline="")
+        icon.create_text(23, 24, text="!", font=("Microsoft YaHei", 22, "bold"), fill="#ffffff")
+        tk.Label(self.root, text="网课做题提醒", font=("Microsoft YaHei", 16, "bold"),
+                 fg=TEXT, bg=BG).place(x=78, y=26)
+        tk.Label(self.root, text="自动识别题目 · 及时提醒作答", font=("Microsoft YaHei", 9),
+                 fg=MUTED, bg=BG).place(x=78, y=52)
+        tk.Label(self.root, text="v" + VERSION, font=("Microsoft YaHei", 8),
+                 fg="#A9B8C4", bg=BG).place(x=402, y=30)
 
-        self.status_lamp = tk.Canvas(self.root, width=44, height=44, highlightthickness=0, bd=0, bg=CARD)
-        self.status_lamp.place(x=34, y=140)
+        sep = tk.Frame(self.root, bg=LINE, height=1)
+        sep.place(x=20, y=80, width=420)
+
+        # 状态卡片
+        c1 = tk.Canvas(self.root, width=420, height=70, highlightthickness=0, bd=0, bg=BG)
+        c1.place(x=20, y=94)
+        _round_rect(c1, 0, 0, 420, 70, 10, CARD)
+
+        self.status_lamp = tk.Canvas(self.root, width=40, height=40, highlightthickness=0, bd=0, bg=CARD)
+        self.status_lamp.place(x=36, y=109)
         self.lamp_item = None
         self._draw_lamp(False)
 
         self.status_title = tk.StringVar(value="正在监控中")
         self.status_desc = tk.StringVar(value="每 1.5 秒检测一次，发现题目立即提醒")
-        tk.Label(self.root, textvariable=self.status_title, font=("Microsoft YaHei", 14, "bold"),
-                 fg=TEXT, bg=CARD).place(x=90, y=140)
+        tk.Label(self.root, textvariable=self.status_title, font=("Microsoft YaHei", 13, "bold"),
+                 fg=TEXT, bg=CARD).place(x=86, y=111)
         tk.Label(self.root, textvariable=self.status_desc, font=("Microsoft YaHei", 9),
-                 fg=MUTED, bg=CARD).place(x=90, y=168)
+                 fg=MUTED, bg=CARD).place(x=86, y=136)
         self.badge = tk.Label(self.root, text="运行中", font=("Microsoft YaHei", 9, "bold"),
-                              fg=GREEN, bg="#E8F8F2", padx=9, pady=3)
-        self.badge.place(x=386, y=147)
+                              fg=BLUE_DARK, bg=BLUE_LIGHT, padx=9, pady=3)
+        self.badge.place(x=350, y=114)
 
         # 设置卡片
-        card2 = tk.Canvas(self.root, width=452, height=64, highlightthickness=0, bd=0, bg=BG)
-        card2.place(x=14, y=226)
-        _round_rect(card2, 4, 4, 448, 60, 12, CARD)
-        tk.Label(self.root, text="开机自动启动", font=("Microsoft YaHei", 11),
-                 fg=TEXT, bg=CARD).place(x=34, y=246)
+        c2 = tk.Canvas(self.root, width=420, height=56, highlightthickness=0, bd=0, bg=BG)
+        c2.place(x=20, y=174)
+        _round_rect(c2, 0, 0, 420, 56, 10, CARD)
+        tk.Label(self.root, text="开机自动启动", font=("Microsoft YaHei", 10, "bold"),
+                 fg=TEXT, bg=CARD).place(x=36, y=186)
         tk.Label(self.root, text="开机后自动在托盘运行", font=("Microsoft YaHei", 8),
-                 fg=MUTED, bg=CARD).place(x=34, y=266)
+                 fg=MUTED, bg=CARD).place(x=36, y=208)
 
-        self.toggle = tk.Canvas(self.root, width=52, height=30, highlightthickness=0, bd=0, bg=CARD)
-        self.toggle.place(x=402, y=243)
+        self.toggle = tk.Canvas(self.root, width=48, height=28, highlightthickness=0, bd=0, bg=CARD)
+        self.toggle.place(x=374, y=188)
         self.toggle.bind("<Button-1>", self._on_toggle)
         self._draw_toggle(self.autostart_var.get())
 
         # 操作按钮
         self.remind_btn = tk.Button(
-            self.root, text="立 即 提 醒", command=self.manual_remind,
-            font=("Microsoft YaHei", 11, "bold"), bg=PRIMARY, fg="#ffffff",
-            activebackground=PRIMARY2, activeforeground="#ffffff",
+            self.root, text="立即提醒", command=self.manual_remind,
+            font=("Microsoft YaHei", 11, "bold"), bg=BLUE, fg="#ffffff",
+            activebackground=BLUE_DARK, activeforeground="#ffffff",
             relief=tk.FLAT, bd=0, cursor="hand2",
         )
-        self.remind_btn.place(x=16, y=306, width=218, height=46)
-        self.remind_btn.bind("<Enter>", lambda e: self.remind_btn.configure(bg=PRIMARY2))
-        self.remind_btn.bind("<Leave>", lambda e: self.remind_btn.configure(bg=PRIMARY))
+        self.remind_btn.place(x=20, y=244, width=200, height=42)
+        self.remind_btn.bind("<Enter>", lambda e: self.remind_btn.configure(bg=BLUE_DARK))
+        self.remind_btn.bind("<Leave>", lambda e: self.remind_btn.configure(bg=BLUE))
 
         self.tray_btn = tk.Button(
             self.root, text="最小化到托盘", command=self.hide_to_tray,
-            font=("Microsoft YaHei", 11), bg=CARD, fg="#5A6478",
-            activebackground="#EEF1F8", activeforeground=TEXT,
+            font=("Microsoft YaHei", 11), bg=CARD, fg="#5A6B7A",
+            activebackground="#F0F7FD", activeforeground=TEXT,
             relief=tk.FLAT, bd=0, cursor="hand2",
-            highlightbackground="#DDE3EE", highlightthickness=1,
+            highlightbackground=LINE, highlightthickness=1,
         )
-        self.tray_btn.place(x=246, y=306, width=218, height=46)
+        self.tray_btn.place(x=240, y=244, width=200, height=42)
 
-        tk.Label(self.root, text="关闭窗口会最小化到托盘 · 右键托盘图标可退出",
-                 font=("Microsoft YaHei", 8), fg="#A6AFBF", bg=BG).place(x=16, y=368)
-        tk.Label(self.root, text="仅弹窗提醒，无声音打扰", font=("Microsoft YaHei", 8),
-                 fg="#A6AFBF", bg=BG).place(x=16, y=386)
+        tk.Label(self.root, text="关闭窗口最小化到托盘 · 右键托盘图标退出 · 仅弹窗无声音",
+                 font=("Microsoft YaHei", 8), fg="#A9B8C4", bg=BG).place(x=20, y=304)
 
     def _draw_lamp(self, found):
         c = self.status_lamp
@@ -340,7 +335,7 @@ class ReminderApp:
     def _draw_toggle(self, on):
         c = self.toggle
         c.delete("all")
-        track = "#667EEA" if on else "#D5DCE8"
+        track = "#2196F3" if on else "#D5DCE8"
         _round_rect(c, 1, 4, 51, 26, 11, track)
         knob = 39 if on else 13
         c.create_oval(knob - 9, 6, knob + 9, 24, fill="#ffffff", outline="")
@@ -407,44 +402,46 @@ class ReminderApp:
         popup.resizable(False, False)
         popup.attributes("-topmost", True)
 
-        width, height = 480, 272
+        width, height = 420, 240
         x = (popup.winfo_screenwidth() // 2) - (width // 2)
         y = (popup.winfo_screenheight() // 2) - (height // 2) - 60
         popup.geometry(f"{width}x{height}+{x}+{y}")
-        popup.configure(bg="#F4F6FB")
+        popup.configure(bg="#F7FBFF")
 
-        # 渐变横幅
-        header = tk.Canvas(popup, width=480, height=92, highlightthickness=0, bd=0)
-        header.pack(fill=tk.X)
-        for i in range(92):
-            r = int(0x66 + (0x76 - 0x66) * i / 92)
-            g = int(0x7E + (0x4B - 0x7E) * i / 92)
-            b = int(0xEA + (0xA2 - 0xEA) * i / 92)
-            header.create_line(0, i, 480, i, fill="#%02x%02x%02x" % (r, g, b))
-        header.create_oval(360, -42, 470, 68, fill="#ffffff", outline="")
-        header.create_oval(415, 40, 505, 130, fill="#ffffff", outline="")
-        header.create_oval(26, 22, 74, 70, fill="#ffffff", outline="")
-        header.create_text(50, 47, text="!", font=("Microsoft YaHei", 24, "bold"), fill="#764BA2")
-        header.create_text(90, 35, text="做 题 提 醒", font=("Microsoft YaHei", 19, "bold"),
-                           fill="#ffffff", anchor="w")
-        header.create_text(90, 64, text="老师发布了新题目，请及时作答", font=("Microsoft YaHei", 9),
-                           fill="#ECE8FF", anchor="w")
+        BLUE = "#2196F3"
+        # 顶部细条
+        top = tk.Canvas(popup, width=420, height=4, highlightthickness=0, bd=0, bg=BLUE)
+        top.pack(fill=tk.X)
 
-        # 主体白色卡片
-        body = tk.Frame(popup, bg="#ffffff")
-        body.pack(fill=tk.BOTH, expand=True, padx=14, pady=(12, 14))
-        tk.Label(body, text="该做题啦！", font=("Microsoft YaHei", 30, "bold"),
-                 fg="#E53935", bg="#ffffff").pack(pady=(16, 0))
+        body = tk.Frame(popup, bg="#FFFFFF")
+        body.pack(fill=tk.BOTH, expand=True, padx=10, pady=(10, 10))
+
+        # 圆形图标
+        icon = tk.Canvas(body, width=48, height=48, highlightthickness=0, bd=0, bg="#FFFFFF")
+        icon.place(x=24, y=20)
+        icon.create_oval(2, 2, 46, 46, fill=BLUE, outline="")
+        icon.create_text(24, 25, text="!", font=("Microsoft YaHei", 22, "bold"), fill="#ffffff")
+
+        tk.Label(body, text="做 题 提 醒", font=("Microsoft YaHei", 16, "bold"),
+                 fg="#263238", bg="#FFFFFF").place(x=88, y=24)
+        tk.Label(body, text="老师发布了新题目，请及时作答", font=("Microsoft YaHei", 9),
+                 fg="#7A8C9B", bg="#FFFFFF").place(x=88, y=50)
+
+        sep = tk.Frame(body, bg="#E4EFF8", height=1)
+        sep.place(x=24, y=82, width=360)
+
+        tk.Label(body, text="该做题啦！", font=("Microsoft YaHei", 26, "bold"),
+                 fg="#2196F3", bg="#FFFFFF").place(x=24, y=100)
         tk.Label(body, text="检测到老师发布的新题目，请立即作答",
-                 font=("Microsoft YaHei", 11), fg="#7A8496", bg="#ffffff").pack(pady=(8, 0))
+                 font=("Microsoft YaHei", 10), fg="#7A8C9B", bg="#FFFFFF").place(x=24, y=142)
 
         btn = tk.Button(
-            body, text="知 道 了", font=("Microsoft YaHei", 12, "bold"),
-            bg="#c62828", fg="#ffffff", activebackground="#e53935", activeforeground="#ffffff",
-            relief=tk.FLAT, bd=0, width=18, height=2, cursor="hand2",
+            body, text="知 道 了", font=("Microsoft YaHei", 11, "bold"),
+            bg="#c62828", fg="#ffffff", activebackground="#d32f2f", activeforeground="#ffffff",
+            relief=tk.FLAT, bd=0, width=16, height=2, cursor="hand2",
             command=lambda: self.close_popup(popup),
         )
-        btn.pack(pady=(18, 0))
+        btn.place(x=138, y=176)
 
         popup.protocol("WM_DELETE_WINDOW", lambda: self.close_popup(popup))
         popup.focus_force()
@@ -462,8 +459,8 @@ class ReminderApp:
                     self.status_desc.set("检测到老师发题，请立即作答" if found else "每 1.5 秒检测一次，发现题目立即提醒")
                     self.badge.configure(
                         text="已发现题目" if found else "运行中",
-                        fg="#FF6B6B" if found else "#1DB98A",
-                        bg="#FFEBEB" if found else "#E8F8F2",
+                        fg="#FF7043" if found else "#2196F3",
+                        bg="#FFF0EB" if found else "#E8F4FE",
                     )
                 elif kind == "remind":
                     self.show_popup()
