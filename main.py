@@ -224,9 +224,10 @@ def play_sound(kind):
     try:
         path = _sound_file('chime' if kind == 'chime' else 'system')
         if path and os.path.exists(path):
-            winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_SYNC)
+            # 不加 SND_ASYNC 即同步播放（winsound 没有 SND_SYNC 常量）
+            winsound.PlaySound(path, winsound.SND_FILENAME)
             time.sleep(0.35)
-            winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_SYNC)
+            winsound.PlaySound(path, winsound.SND_FILENAME)
         else:
             winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
     except Exception:
