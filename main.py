@@ -23,6 +23,10 @@ import base64
 import json
 import time
 import winsound
+import wave
+import struct
+import math
+import tempfile
 
 # Windows API
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -152,15 +156,77 @@ def save_config(cfg):
         return False
 
 
-def play_sound(kind):
-    """播放提醒音：system 系统提示音 / chime 叮咚双音 / off 静音。"""
+# ---- 提示音合成（纯标准库，无外部依赖）----
+_SOUND_CACHE = {}
+
+
+def _synth_wav(path, notes):
+    """notes: [(频率Hz, 起始秒, 持续秒, 音量)]，正弦+泛音，带起音与指数衰减。"""
+    rate = 22050
+    total = max(st + dur for _f, st, dur, _v in notes) + 0.08
+    n_samples = int(rate * total)
+    buf = bytearray()
+    for i in range(n_samples):
+        t = i / rate
+        value = 0.0
+        for freq, start, dur, vol in notes:
+            if t < start or t > start + dur:
+                continue
+            lt = t - start
+            # 10ms 起音，避免爆音；指数衰减，尾音自然
+            attack = min(1.0, lt / 0.01)
+            decay = math.exp(-3.2 * lt / dur)
+            env = attack * decay
+            # 基频 + 少量二次/三次泛音，音色圆润不刺耳
+            value += vol * env * (
+                math.sin(2 * math.pi * freq * lt)
+                + 0.28 * math.sin(2 * math.pi * freq * 2 * lt)
+                + 0.08 * math.sin(2 * math.pi * freq * 3 * lt)
+            )
+        value = max(-1.0, min(1.0, value * 0.5))
+        buf.extend(struct.pack('<h', int(value * 32767)))
+    with wave.open(path, 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(buf))
+
+
+def _sound_file(kind):
+    if kind in _SOUND_CACHE:
+        return _SOUND_CACHE[kind]
+    path = os.path.join(tempfile.gettempdir(), 'class_reminder_%s.wav' % kind)
+    if kind == 'chime':
+        # 叮咚：C5+E5 大三度和弦 → G5+C6，柔和明亮
+        notes = [
+            (523.25, 0.00, 0.55, 0.55), (659.25, 0.00, 0.55, 0.40),
+            (783.99, 0.28, 0.70, 0.50), (1046.50, 0.28, 0.70, 0.32),
+        ]
+    else:
+        # 系统提示音：柔和三音上行 C5-E5-G5
+        notes = [
+            (523.25, 0.00, 0.30, 0.50),
+            (659.25, 0.14, 0.32, 0.50),
+            (783.99, 0.28, 0.48, 0.55),
+        ]
     try:
-        if kind == "system":
-            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
-        elif kind == "chime":
-            winsound.Beep(880, 160)
-            time.sleep(0.12)
-            winsound.Beep(660, 220)
+        _synth_wav(path, notes)
+    except Exception:
+        return None
+    _SOUND_CACHE[kind] = path
+    return path
+
+
+def play_sound(kind):
+    """播放提醒音：chime 柔和叮咚 / system 三音上行 / off 静音。"""
+    if kind == 'off':
+        return
+    try:
+        path = _sound_file('chime' if kind == 'chime' else 'system')
+        if path and os.path.exists(path):
+            winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC)
+        else:
+            winsound.MessageBeep(winsound.MB_ICONASTERISK)
     except Exception:
         pass
 
@@ -673,6 +739,16 @@ class ReminderApp:
                 ri = 3
             self.config = {"sound": sound_var.get(), "check_interval": ci, "repeat_interval": ri}
             save_config(self.config)
+            # 立即刷新主界面文案，避免仍显示旧间隔
+            try:
+                found = self.prompt_active
+                self.status_title.set("发现题目，请及时作答！" if found else "正在监控中")
+                self.status_desc.set(
+                    "检测到老师发题，请立即作答" if found
+                    else "每 %g 秒检测一次，发现题目立即提醒" % ci
+                )
+            except Exception:
+                pass
             self._close_settings(win)
 
         tk.Button(win, text="试听", command=try_sound, font=("Microsoft YaHei", 10),
