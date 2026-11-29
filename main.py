@@ -196,19 +196,11 @@ def _sound_file(kind):
     if kind in _SOUND_CACHE:
         return _SOUND_CACHE[kind]
     path = os.path.join(tempfile.gettempdir(), 'class_reminder_%s.wav' % kind)
-    if kind == 'chime':
-        # 响亮叮咚：G5+C6 明亮和弦 → E6+G6，穿透力强
-        notes = [
-            (783.99, 0.00, 0.60, 0.90), (1046.50, 0.00, 0.60, 0.70),
-            (1318.51, 0.30, 0.85, 0.85), (1567.98, 0.30, 0.85, 0.55),
-        ]
-    else:
-        # 系统提示音：清脆三音上行 E5-G5-C6
-        notes = [
-            (659.25, 0.00, 0.32, 0.85),
-            (783.99, 0.16, 0.34, 0.85),
-            (1046.50, 0.32, 0.60, 0.95),
-        ]
+    # 响亮叮咚：G5+C6 明亮和弦 → E6+G6，穿透力强
+    notes = [
+        (783.99, 0.00, 0.60, 0.90), (1046.50, 0.00, 0.60, 0.70),
+        (1318.51, 0.30, 0.85, 0.85), (1567.98, 0.30, 0.85, 0.55),
+    ]
     try:
         _synth_wav(path, notes)
     except Exception:
@@ -218,18 +210,24 @@ def _sound_file(kind):
 
 
 def play_sound(kind):
-    """播放提醒音：chime 柔和叮咚 / system 三音上行 / off 静音。"""
+    """播放提醒音：chime 合成叮咚 / system Windows 系统提示音 / off 静音。"""
     if kind == 'off':
         return
     try:
-        path = _sound_file('chime' if kind == 'chime' else 'system')
-        if path and os.path.exists(path):
-            # 不加 SND_ASYNC 即同步播放（winsound 没有 SND_SYNC 常量）
-            winsound.PlaySound(path, winsound.SND_FILENAME)
-            time.sleep(0.35)
-            winsound.PlaySound(path, winsound.SND_FILENAME)
-        else:
+        if kind == 'system':
+            # 真正的 Windows 系统提示音（MessageBeep），播放两轮加强提醒
             winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+            time.sleep(0.45)
+            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+        else:
+            path = _sound_file('chime')
+            if path and os.path.exists(path):
+                # 不加 SND_ASYNC 即同步播放（winsound 没有 SND_SYNC 常量）
+                winsound.PlaySound(path, winsound.SND_FILENAME)
+                time.sleep(0.35)
+                winsound.PlaySound(path, winsound.SND_FILENAME)
+            else:
+                winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
     except Exception:
         pass
 
