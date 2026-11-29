@@ -47,7 +47,7 @@ python main.py
 打包成单文件 exe：
 
 ```bash
-pyinstaller --onefile --windowed --name "网课做题提醒" main.py
+pyinstaller --onefile --windowed --icon app.ico --name "网课做题提醒" main.py
 ```
 
 产物在 `dist/` 目录，单文件、零依赖，可拷到其他 Windows 电脑直接运行。
