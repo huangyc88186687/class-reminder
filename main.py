@@ -216,8 +216,9 @@ def play_sound(kind):
     try:
         if kind == 'system':
             # 真正的 Windows 系统提示音（MessageBeep），播放两轮加强提醒
+            # MessageBeep 是异步的（调用立即返回但声音仍在播），间隔需大于单轮时长
             winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
-            time.sleep(0.45)
+            time.sleep(1.3)
             winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
         else:
             path = _sound_file('chime')
