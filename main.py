@@ -183,7 +183,7 @@ def _synth_wav(path, notes):
                 + 0.28 * math.sin(2 * math.pi * freq * 2 * lt)
                 + 0.08 * math.sin(2 * math.pi * freq * 3 * lt)
             )
-        value = max(-1.0, min(1.0, value * 0.5))
+        value = max(-1.0, min(1.0, value * 0.85))
         buf.extend(struct.pack('<h', int(value * 32767)))
     with wave.open(path, 'wb') as w:
         w.setnchannels(1)
@@ -197,17 +197,17 @@ def _sound_file(kind):
         return _SOUND_CACHE[kind]
     path = os.path.join(tempfile.gettempdir(), 'class_reminder_%s.wav' % kind)
     if kind == 'chime':
-        # 叮咚：C5+E5 大三度和弦 → G5+C6，柔和明亮
+        # 响亮叮咚：G5+C6 明亮和弦 → E6+G6，穿透力强
         notes = [
-            (523.25, 0.00, 0.55, 0.55), (659.25, 0.00, 0.55, 0.40),
-            (783.99, 0.28, 0.70, 0.50), (1046.50, 0.28, 0.70, 0.32),
+            (783.99, 0.00, 0.60, 0.90), (1046.50, 0.00, 0.60, 0.70),
+            (1318.51, 0.30, 0.85, 0.85), (1567.98, 0.30, 0.85, 0.55),
         ]
     else:
-        # 系统提示音：柔和三音上行 C5-E5-G5
+        # 系统提示音：清脆三音上行 E5-G5-C6
         notes = [
-            (523.25, 0.00, 0.30, 0.50),
-            (659.25, 0.14, 0.32, 0.50),
-            (783.99, 0.28, 0.48, 0.55),
+            (659.25, 0.00, 0.32, 0.85),
+            (783.99, 0.16, 0.34, 0.85),
+            (1046.50, 0.32, 0.60, 0.95),
         ]
     try:
         _synth_wav(path, notes)
@@ -224,9 +224,11 @@ def play_sound(kind):
     try:
         path = _sound_file('chime' if kind == 'chime' else 'system')
         if path and os.path.exists(path):
-            winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC)
+            winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_SYNC)
+            time.sleep(0.35)
+            winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_SYNC)
         else:
-            winsound.MessageBeep(winsound.MB_ICONASTERISK)
+            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
     except Exception:
         pass
 
@@ -538,48 +540,53 @@ class ReminderApp:
         popup.resizable(False, False)
         popup.attributes("-topmost", True)
 
-        width, height = 420, 240
+        # 醒目闪烁外框
+        shell = tk.Frame(popup, bg="#E53935", padx=7, pady=7)
+        shell.pack(fill=tk.BOTH, expand=True)
+        body = tk.Frame(shell, bg="#FFFFFF")
+        body.pack(fill=tk.BOTH, expand=True)
+
+        width, height = 520, 300
         x = (popup.winfo_screenwidth() // 2) - (width // 2)
-        y = (popup.winfo_screenheight() // 2) - (height // 2) - 60
+        y = (popup.winfo_screenheight() // 2) - (height // 2) - 80
         popup.geometry(f"{width}x{height}+{x}+{y}")
-        popup.configure(bg="#F7FBFF")
 
-        BLUE = "#2196F3"
-        body = tk.Frame(popup, bg="#FFFFFF")
-        body.pack(fill=tk.BOTH, expand=True, padx=10, pady=(10, 10))
+        # 红色横幅
+        banner = tk.Frame(body, bg="#E53935", height=56)
+        banner.pack(fill=tk.X)
+        tk.Label(banner, text="⚠  做 题 提 醒  ⚠", font=("Microsoft YaHei", 18, "bold"),
+                 fg="#FFFFFF", bg="#E53935").pack(expand=True)
 
-        # 圆形图标
-        icon = tk.Canvas(body, width=48, height=48, highlightthickness=0, bd=0, bg="#FFFFFF")
-        icon.place(x=24, y=20)
-        icon.create_oval(2, 2, 46, 46, fill=BLUE, outline="")
-        icon.create_rectangle(14, 16, 34, 32, fill="#ffffff", outline="")
-        icon.create_line(24, 16, 24, 32, fill=BLUE, width=2)
-        icon.create_line(13, 34, 35, 34, fill="#ffffff", width=2)
+        content = tk.Frame(body, bg="#FFFFFF")
+        content.pack(fill=tk.BOTH, expand=True, pady=14)
 
-        tk.Label(body, text="做 题 提 醒", font=("Microsoft YaHei", 16, "bold"),
-                 fg="#263238", bg="#FFFFFF").place(x=88, y=24)
-        tk.Label(body, text="老师发布了新题目，请及时作答", font=("Microsoft YaHei", 9),
-                 fg="#7A8C9B", bg="#FFFFFF").place(x=88, y=50)
-
-        sep = tk.Frame(body, bg="#E4EFF8", height=1)
-        sep.place(x=24, y=82, width=360)
-
-        tk.Label(body, text="该做题啦！", font=("Microsoft YaHei", 26, "bold"),
-                 fg="#2196F3", bg="#FFFFFF").place(x=24, y=100)
-        tk.Label(body, text="检测到老师发布的新题目，请立即作答",
-                 font=("Microsoft YaHei", 10), fg="#7A8C9B", bg="#FFFFFF").place(x=24, y=142)
+        tk.Label(content, text="该做题啦！", font=("Microsoft YaHei", 34, "bold"),
+                 fg="#E53935", bg="#FFFFFF").pack()
+        tk.Label(content, text="检测到老师发布的新题目，请立即作答",
+                 font=("Microsoft YaHei", 12), fg="#455A64", bg="#FFFFFF").pack(pady=(6, 0))
 
         btn = tk.Button(
-            body, text="知 道 了", font=("Microsoft YaHei", 11, "bold"),
+            content, text="知 道 了", font=("Microsoft YaHei", 13, "bold"),
             bg="#c62828", fg="#ffffff", activebackground="#d32f2f", activeforeground="#ffffff",
-            relief=tk.FLAT, bd=0, width=16, height=2, cursor="hand2",
+            relief=tk.FLAT, bd=0, width=18, height=2, cursor="hand2",
             command=lambda: self.close_popup(popup),
         )
-        btn.place(x=138, y=176)
+        btn.pack(pady=(18, 0))
 
         popup.protocol("WM_DELETE_WINDOW", lambda: self.close_popup(popup))
         popup.focus_force()
         popup.lift()
+        self.flash_popup(popup, shell, 0)
+
+    def flash_popup(self, popup, shell, count):
+        """外框红黄闪烁 10 次后固定红色。"""
+        if not popup.winfo_exists() or count >= 20:
+            return
+        try:
+            shell.configure(bg="#FFCA28" if count % 2 == 0 else "#E53935")
+        except Exception:
+            return
+        popup.after(320, lambda: self.flash_popup(popup, shell, count + 1))
 
     def process_queue(self):
         try:
