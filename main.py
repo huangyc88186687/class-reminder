@@ -42,9 +42,32 @@ user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.GetWindowRect.restype = wintypes.BOOL
 user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
 user32.EnumWindows.restype = wintypes.BOOL
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.ShowWindow.restype = wintypes.BOOL
+user32.BringWindowToTop.argtypes = [wintypes.HWND]
+user32.BringWindowToTop.restype = wintypes.BOOL
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.SetForegroundWindow.restype = wintypes.BOOL
+user32.IsIconic.argtypes = [wintypes.HWND]
+user32.IsIconic.restype = wintypes.BOOL
+# 鼠标穿透所需的窗口扩展样式读写（64 位下必须用 Ptr 版本）
+if ctypes.sizeof(ctypes.c_void_p) == 8:
+    _get_long = user32.GetWindowLongPtrW
+    _set_long = user32.SetWindowLongPtrW
+else:
+    _get_long = user32.GetWindowLongW
+    _set_long = user32.SetWindowLongW
+_get_long.argtypes = [wintypes.HWND, ctypes.c_int]
+_get_long.restype = ctypes.c_ssize_t
+_set_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+_set_long.restype = ctypes.c_ssize_t
+GWL_EXSTYLE = -20
+WS_EX_LAYERED = 0x80000
+WS_EX_TRANSPARENT = 0x20
+SW_RESTORE = 9
 
 APP_NAME = "网课做题提醒"
-VERSION = "3.0"
+VERSION = "3.1"
 
 # 提交按钮模板（base64 内嵌 PNG，保持 exe 单文件零依赖）
 SUBMIT_TPL_B64 = (
@@ -371,6 +394,45 @@ def click_at(x, y):
         return False
 
 
+def make_click_through(window):
+    """让窗口鼠标穿透：点击直接落到下层网课窗口，不弹窗本身拦住。"""
+    try:
+        window.update_idletasks()
+        hwnd = wintypes.HWND(int(window.frame(), 16)) if hasattr(window, "frame") else wintypes.HWND(int(window.winfo_id()))
+        style = _get_long(hwnd, GWL_EXSTYLE)
+        _set_long(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED | WS_EX_TRANSPARENT)
+        return True
+    except Exception:
+        return False
+
+
+def focus_class_window():
+    """把猿编程/猿辅导窗口切到前台并解除最小化，保证模拟点击落在它上面。"""
+    wins = find_class_window()
+    if not wins:
+        return False
+    hwnd = wintypes.HWND(wins[0][0])
+    try:
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+            time.sleep(0.35)
+        user32.ShowWindow(hwnd, 5)  # SW_SHOW
+        # Windows 前台锁定会拦截后台进程的 SetForegroundWindow，
+        # 先轻点一下 ALT 让系统认为发生了用户输入，置前才会生效。
+        try:
+            user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_void_p]
+            user32.keybd_event(0x12, 0, 0, None)   # ALT down
+            user32.keybd_event(0x12, 0, 2, None)   # ALT up
+        except Exception:
+            pass
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+        time.sleep(0.3)
+        return True
+    except Exception:
+        return False
+
+
 def _round_rect(canvas, x1, y1, x2, y2, r, fill, outline=""):
     """在 Canvas 上画圆角矩形（用矩形+圆形拼合）。"""
     canvas.create_rectangle(x1 + r, y1, x2 - r, y2, fill=fill, outline=outline)
@@ -402,6 +464,10 @@ class ReminderApp:
         self.last_remind_time = 0.0
         self.question_start_time = 0.0   # 当前题目首次出现时间
         self.auto_answered = False       # 本题是否已自动作答（防重复）
+        self.countdown_win = None        # 自动答题倒计时悬浮窗
+        self.countdown_label = None
+        self.countdown_deadline = 0.0
+        self.countdown_choice = ""
         self.config = load_config()
 
         self.root = tk.Tk()
@@ -651,6 +717,68 @@ class ReminderApp:
             return
         popup.after(320, lambda: self.flash_popup(popup, shell, count + 1))
 
+    def show_countdown(self, deadline, choice):
+        """显示自动答题倒计时悬浮条（置顶 + 鼠标穿透，绝不遮挡点击）。
+        deadline 为绝对时间戳，UI 自己每秒刷新，不受检测间隔影响。
+        """
+        self.countdown_deadline = deadline
+        self.countdown_choice = choice
+        if self.countdown_win is None or not self.countdown_win.winfo_exists():
+            win = tk.Toplevel(self.root)
+            self.countdown_win = win
+            win.overrideredirect(True)          # 无边框
+            win.attributes("-topmost", True)
+            try:
+                win.attributes("-alpha", 0.94)
+            except Exception:
+                pass
+            # 放在屏幕正上方，远离底部题目条和选项，避免视觉干扰
+            w, h = 300, 62
+            sw = win.winfo_screenwidth()
+            x = (sw - w) // 2
+            win.geometry(f"{w}x{h}+{x}+26")
+            shell = tk.Frame(win, bg="#263238", padx=2, pady=2)
+            shell.pack(fill=tk.BOTH, expand=True)
+            bar = tk.Frame(shell, bg="#263238")
+            bar.pack(fill=tk.BOTH, expand=True)
+            dot = tk.Canvas(bar, width=22, height=22, highlightthickness=0, bd=0, bg="#263238")
+            dot.pack(side=tk.LEFT, padx=(10, 4), pady=20)
+            dot.create_oval(2, 2, 20, 20, fill="#FFB300", outline="")
+            dot.create_arc(5, 5, 17, 17, start=30, extent=300, style=tk.ARC, outline="#263238", width=2)
+            dot.create_line(11, 11, 11, 5, fill="#263238", width=2)
+            self.countdown_label = tk.Label(
+                bar, text="", font=("Microsoft YaHei", 13, "bold"),
+                fg="#FFFFFF", bg="#263238", justify=tk.LEFT,
+            )
+            self.countdown_label.pack(side=tk.LEFT, padx=(6, 12), pady=16)
+            win.update_idletasks()
+            make_click_through(win)
+        self._tick_countdown()
+
+    def _tick_countdown(self):
+        """每秒刷新倒计时，与检测线程解耦。"""
+        if self.countdown_win is None or not self.countdown_win.winfo_exists():
+            return
+        try:
+            remain = self.countdown_deadline - time.time()
+            sec = max(0, int(math.ceil(remain)))
+            self.countdown_label.configure(
+                text=f"{sec} 秒后自动选 {self.countdown_choice} 并提交"
+            )
+        except Exception:
+            pass
+        self.root.after(250, self._tick_countdown)
+
+    def hide_countdown(self):
+        if self.countdown_win is not None:
+            try:
+                if self.countdown_win.winfo_exists():
+                    self.countdown_win.destroy()
+            except Exception:
+                pass
+            self.countdown_win = None
+            self.countdown_label = None
+
     def process_queue(self):
         try:
             while True:
@@ -672,6 +800,11 @@ class ReminderApp:
                 elif kind == "close_popup":
                     if self.current_popup is not None:
                         self.close_popup(self.current_popup)
+                elif kind == "countdown":
+                    deadline, choice = data
+                    self.show_countdown(deadline, choice)
+                elif kind == "countdown_hide":
+                    self.hide_countdown()
                 elif kind == "callback":
                     data()
         except queue.Empty:
@@ -700,6 +833,13 @@ class ReminderApp:
                 pass
 
             now = time.time()
+            choice = str(self.config.get("auto_answer", "off") or "off")
+            auto_on = choice in ("A", "B", "C", "D")
+            try:
+                delay = float(self.config.get("auto_delay", 10))
+            except Exception:
+                delay = 10
+
             if detected and not self.prompt_active:
                 self.prompt_active = True
                 self.last_remind_time = now
@@ -713,26 +853,31 @@ class ReminderApp:
                 if repeat_min > 0 and now - self.last_remind_time >= repeat_min * 60:
                     self.last_remind_time = now
                     self.msg_queue.put(("remind", None))
-                # 超时自动选择固定选项并提交
-                choice = str(self.config.get("auto_answer", "off") or "off")
-                if choice in ("A", "B", "C", "D") and not self.auto_answered:
-                    try:
-                        delay = float(self.config.get("auto_delay", 10))
-                    except Exception:
-                        delay = 10
-                    if delay > 0 and now - self.question_start_time >= delay and circles:
+
+                if auto_on and delay > 0 and not self.auto_answered:
+                    elapsed = now - self.question_start_time
+                    remain = delay - elapsed
+                    if remain > 0:
+                        # 倒计时悬浮提示（鼠标穿透，不影响孩子正常作答）
+                        self.msg_queue.put(("countdown", (self.question_start_time + delay, choice)))
+                    elif circles:
+                        self.auto_answered = True   # 先置位，防止重复点击
+                        # 关键：先撤掉提醒弹窗，再把网课窗口切到前台，否则点击会落在弹窗上
+                        self.msg_queue.put(("countdown_hide", None))
+                        self.msg_queue.put(("close_popup", None))
+                        time.sleep(0.4)
+                        focus_class_window()
                         idx = ord(choice) - ord('A')
                         if idx < len(circles):
                             cx, cy = circles[idx]
-                            self.auto_answered = True   # 先置位，防止重复点击
                             click_at(cx, cy)
                             time.sleep(0.35)
                             click_at(submit_box[0] + submit_box[2] // 2,
                                      submit_box[1] + submit_box[3] // 2)
-                            self.msg_queue.put(("status", "状态：已自动选择 %s 并提交" % choice))
-                            self.msg_queue.put(("close_popup", None))
+                        self.msg_queue.put(("status", "状态：已自动选择 %s 并提交" % choice))
             elif not detected and self.prompt_active:
                 self.prompt_active = False
+                self.msg_queue.put(("countdown_hide", None))
                 self.msg_queue.put(("status", "状态：监控中，未发现题目"))
                 self.msg_queue.put(("close_popup", None))
 
@@ -823,11 +968,12 @@ class ReminderApp:
         tk.Label(win, text="超时未作答时自动选择固定选项并提交", font=("Microsoft YaHei", 8),
                  fg=MUTED, bg="#FFF8F0").place(x=40, y=384)
         answer_var = tk.StringVar(value=str(self.config.get("auto_answer", "off")))
-        for i, (val, label) in enumerate([("off", "关闭"), ("A", "选 A"), ("B", "选 B")]):
+        for i, (val, label) in enumerate([("off", "关闭"), ("A", "选 A"), ("B", "选 B"),
+                                          ("C", "选 C"), ("D", "选 D")]):
             tk.Radiobutton(win, text=label, variable=answer_var, value=val,
                            font=("Microsoft YaHei", 9), fg=TEXT, bg="#FFF8F0",
                            activebackground="#FFF8F0", selectcolor="#FFE0B2",
-                           highlightthickness=0).place(x=40 + i * 74, y=408)
+                           highlightthickness=0).place(x=30 + i * 65, y=408)
         delay_var = tk.StringVar(value=str(self.config.get("auto_delay", 10)))
         tk.Label(win, text="等待(秒)", font=("Microsoft YaHei", 9),
                  fg=TEXT, bg="#FFF8F0").place(x=40, y=434)
@@ -869,6 +1015,8 @@ class ReminderApp:
             # 重置自动答题状态，让新配置立即对当前题目生效
             self.question_start_time = time.time()
             self.auto_answered = False
+            # 关掉旧的倒计时条；若仍开启自动答题，监控线程下一轮会重新显示
+            self.msg_queue.put(("countdown_hide", None))
             # 立即刷新主界面文案，避免仍显示旧间隔
             try:
                 found = self.prompt_active
