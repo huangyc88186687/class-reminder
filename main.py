@@ -69,7 +69,84 @@ WS_EX_TRANSPARENT = 0x20
 SW_RESTORE = 9
 
 APP_NAME = "网课做题提醒"
-VERSION = "3.2"
+VERSION = "3.3"
+
+# 单实例检测：用命名 Mutex 保证同一会话只运行一个实例
+_SINGLE_INSTANCE_HANDLE = None
+MUTEX_NAME = "Local\\ClassReminder_SingleInstance"
+ERROR_ALREADY_EXISTS = 183
+
+
+def acquire_single_instance():
+    """返回 True 表示获得锁（首个实例）；False 表示已有实例在运行。"""
+    global _SINGLE_INSTANCE_HANDLE
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        handle = kernel32.CreateMutexW(None, True, MUTEX_NAME)
+        if not handle:
+            return True   # 创建失败则放行，避免程序完全打不开
+        if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+            kernel32.CloseHandle(handle)
+            return False
+        _SINGLE_INSTANCE_HANDLE = handle   # 保持引用，防止被 GC 关闭导致锁失效
+        return True
+    except Exception:
+        return True
+
+
+def find_existing_app_window():
+    """查找是否已存在本程序窗口（含最小化到托盘的），兼容旧版本。"""
+    found = []
+
+    @WNDENUMPROC
+    def callback(hwnd, _):
+        title = get_window_text(hwnd)
+        if title.startswith(APP_NAME):
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(callback, 0)
+    return found
+
+
+def show_already_running_notice():
+    """提示已有一个实例在运行（独立置顶窗口，绝不藏在主窗口后面）。"""
+    root = tk.Tk()   # 窗口自身就是主窗口，不再用隐藏的 Toplevel
+    root.title(APP_NAME)
+    root.overrideredirect(True)          # 无边框
+    root.attributes("-topmost", True)
+    root.configure(bg="#E53935")
+    w, h = 420, 180
+    x = (root.winfo_screenwidth() - w) // 2
+    y = (root.winfo_screenheight() - h) // 2
+    root.geometry(f"{w}x{h}+{x}+{y}")
+
+    outer = tk.Frame(root, bg="#E53935", padx=3, pady=3)
+    outer.pack(fill=tk.BOTH, expand=True)
+    body = tk.Frame(outer, bg="#FFFFFF")
+    body.pack(fill=tk.BOTH, expand=True)
+    tk.Label(body, text="已经在运行了", font=("Microsoft YaHei", 17, "bold"),
+             fg="#C62828", bg="#FFFFFF").pack(pady=(20, 6))
+    tk.Label(body, text="程序已在后台运行，不会重复打开。\n可在屏幕右下角系统托盘找到它。",
+             font=("Microsoft YaHei", 10), fg="#546E7A", bg="#FFFFFF",
+             justify=tk.CENTER).pack()
+
+    def close():
+        try:
+            root.destroy()
+        except Exception:
+            pass
+
+    tk.Button(body, text="确 定", command=close, font=("Microsoft YaHei", 11, "bold"),
+              bg="#C62828", fg="#FFFFFF", activebackground="#E53935",
+              activeforeground="#FFFFFF", relief=tk.FLAT, bd=0,
+              width=14, cursor="hand2").pack(pady=(14, 0))
+    root.after(8000, close)   # 8 秒无人点击也自动关闭
+    root.lift()
+    root.attributes("-topmost", True)
+    root.mainloop()
 
 # 提交按钮模板（base64 内嵌 PNG，保持 exe 单文件零依赖）
 SUBMIT_TPL_B64 = (
@@ -1107,4 +1184,8 @@ class ReminderApp:
 
 
 if __name__ == "__main__":
+    if not acquire_single_instance() or find_existing_app_window():
+        show_already_running_notice()
+        # 提示窗口关闭后硬退出，杜绝残留进程
+        os._exit(0)
     ReminderApp().run()
