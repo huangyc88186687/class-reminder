@@ -127,6 +127,8 @@ DEFAULT_CONFIG = {
     "sound": "chime",          # off / system / chime
     "check_interval": 1.5,     # 秒
     "repeat_interval": 3,      # 分钟，0 表示不重复提醒
+    "auto_answer": "off",      # off / A / B，超时自动选择的固定选项
+    "auto_delay": 10,          # 秒，题目出现后多久自动选择
 }
 
 
@@ -310,6 +312,65 @@ def find_submit_button(img_bgr, require_bottom=False):
 
 
 
+def find_option_circles(img_bgr, submit_box):
+    """以提交按钮为锚点，在其左侧同一行找浅灰色选项圆圈。
+    返回按 x 排序的圆心坐标列表 [(cx, cy), ...]（对应 A, B, ...）。
+    """
+    if submit_box is None:
+        return []
+    sx, sy, sw, sh = submit_box
+    img_h, img_w = img_bgr.shape[:2]
+    hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
+    # 选项条比提交按钮略高，取提交按钮上下扩展的带状区域
+    y1 = max(0, sy - 12)
+    y2 = min(img_h, sy + sh + 12)
+    # 提交按钮左侧区域（留出间距），最多向左 700px
+    x1 = max(0, sx - 700)
+    x2 = sx - 10
+    if x2 <= x1:
+        return []
+    band = hsv[y1:y2, x1:x2]
+    # 浅灰圆圈：低饱和、亮度 225~252
+    mask = cv2.inRange(band, np.array([0, 0, 225]), np.array([180, 25, 252]))
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    circles = []
+    for cnt in contours:
+        bx, by, bw, bh = cv2.boundingRect(cnt)
+        area = cv2.contourArea(cnt)
+        # 圆圈直径约 30-48，接近正方形，填充较实
+        if 28 <= bw <= 50 and 28 <= bh <= 50 and 0.85 <= bw / bh <= 1.18 and area > 500:
+            cx = x1 + bx + bw // 2
+            cy = y1 + by + bh // 2
+            circles.append((cx, cy))
+    circles.sort(key=lambda p: p[0])
+    # 只保留最左侧一组（排除远处无关灰块），相邻间距应在 40-120
+    if len(circles) > 1:
+        filtered = [circles[0]]
+        for c in circles[1:]:
+            if 40 <= c[0] - filtered[-1][0] <= 130:
+                filtered.append(c)
+            elif len(filtered) >= 2:
+                break
+        circles = filtered
+    return circles[:4]
+
+
+def click_at(x, y):
+    """模拟鼠标左键点击屏幕坐标（纯 ctypes，无外部依赖）。"""
+    try:
+        user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+        user32.SetCursorPos(int(x), int(y))
+        MOUSEEVENTF_LEFTDOWN = 0x0002
+        MOUSEEVENTF_LEFTUP = 0x0004
+        user32.mouse_event.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+        user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        time.sleep(0.08)
+        user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        return True
+    except Exception:
+        return False
+
+
 def _round_rect(canvas, x1, y1, x2, y2, r, fill, outline=""):
     """在 Canvas 上画圆角矩形（用矩形+圆形拼合）。"""
     canvas.create_rectangle(x1 + r, y1, x2 - r, y2, fill=fill, outline=outline)
@@ -339,6 +400,8 @@ class ReminderApp:
         self.current_popup = None
         self.prompt_active = False  # 题目弹窗当前是否存在
         self.last_remind_time = 0.0
+        self.question_start_time = 0.0   # 当前题目首次出现时间
+        self.auto_answered = False       # 本题是否已自动作答（防重复）
         self.config = load_config()
 
         self.root = tk.Tk()
@@ -624,11 +687,15 @@ class ReminderApp:
         """
         while not self.stop_event.is_set():
             detected = False
+            submit_box = None
+            circles = []
             try:
                 img = ImageGrab.grab()  # 全屏物理像素
                 arr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
-                if find_submit_button(arr, require_bottom=True) is not None:
+                submit_box = find_submit_button(arr, require_bottom=True)
+                if submit_box is not None:
                     detected = True
+                    circles = find_option_circles(arr, submit_box)
             except Exception:
                 pass
 
@@ -636,6 +703,8 @@ class ReminderApp:
             if detected and not self.prompt_active:
                 self.prompt_active = True
                 self.last_remind_time = now
+                self.question_start_time = now
+                self.auto_answered = False
                 self.msg_queue.put(("status", "状态：发现题目，请及时作答！"))
                 self.msg_queue.put(("remind", None))
             elif detected and self.prompt_active:
@@ -644,6 +713,24 @@ class ReminderApp:
                 if repeat_min > 0 and now - self.last_remind_time >= repeat_min * 60:
                     self.last_remind_time = now
                     self.msg_queue.put(("remind", None))
+                # 超时自动选择固定选项并提交
+                choice = str(self.config.get("auto_answer", "off") or "off")
+                if choice in ("A", "B", "C", "D") and not self.auto_answered:
+                    try:
+                        delay = float(self.config.get("auto_delay", 10))
+                    except Exception:
+                        delay = 10
+                    if delay > 0 and now - self.question_start_time >= delay and circles:
+                        idx = ord(choice) - ord('A')
+                        if idx < len(circles):
+                            cx, cy = circles[idx]
+                            self.auto_answered = True   # 先置位，防止重复点击
+                            click_at(cx, cy)
+                            time.sleep(0.35)
+                            click_at(submit_box[0] + submit_box[2] // 2,
+                                     submit_box[1] + submit_box[3] // 2)
+                            self.msg_queue.put(("status", "状态：已自动选择 %s 并提交" % choice))
+                            self.msg_queue.put(("close_popup", None))
             elif not detected and self.prompt_active:
                 self.prompt_active = False
                 self.msg_queue.put(("status", "状态：监控中，未发现题目"))
@@ -668,7 +755,7 @@ class ReminderApp:
         win = tk.Toplevel(self.root)
         self._settings_win = win
         win.title("设置")
-        win.geometry("400x400")
+        win.geometry("400x535")
         win.resizable(False, False)
         win.configure(bg="#F7FBFF")
         try:
@@ -727,6 +814,27 @@ class ReminderApp:
         tk.Label(win, text="题目未做时每隔多久再提醒一次，0 为不重复",
                  font=("Microsoft YaHei", 8), fg=MUTED, bg=CARD).place(x=40, y=316)
 
+        # 超时自动答题设置
+        c3 = tk.Canvas(win, width=352, height=110, highlightthickness=0, bd=0, bg="#F7FBFF")
+        c3.place(x=24, y=350)
+        _round_rect(c3, 0, 0, 352, 110, 10, "#FFF8F0")
+        tk.Label(win, text="超时自动答题", font=("Microsoft YaHei", 11, "bold"),
+                 fg="#C62828", bg="#FFF8F0").place(x=40, y=362)
+        tk.Label(win, text="超时未作答时自动选择固定选项并提交", font=("Microsoft YaHei", 8),
+                 fg=MUTED, bg="#FFF8F0").place(x=40, y=384)
+        answer_var = tk.StringVar(value=str(self.config.get("auto_answer", "off")))
+        for i, (val, label) in enumerate([("off", "关闭"), ("A", "选 A"), ("B", "选 B")]):
+            tk.Radiobutton(win, text=label, variable=answer_var, value=val,
+                           font=("Microsoft YaHei", 9), fg=TEXT, bg="#FFF8F0",
+                           activebackground="#FFF8F0", selectcolor="#FFE0B2",
+                           highlightthickness=0).place(x=40 + i * 74, y=408)
+        delay_var = tk.StringVar(value=str(self.config.get("auto_delay", 10)))
+        tk.Label(win, text="等待(秒)", font=("Microsoft YaHei", 9),
+                 fg=TEXT, bg="#FFF8F0").place(x=40, y=434)
+        tk.Spinbox(win, from_=2, to=120, increment=1, textvariable=delay_var,
+                   width=7, font=("Microsoft YaHei", 9),
+                   relief=tk.FLAT, highlightbackground=LINE, highlightthickness=1).place(x=105, y=430)
+
         # 试听 + 保存
         def try_sound():
             play_sound(sound_var.get())
@@ -744,8 +852,23 @@ class ReminderApp:
                     raise ValueError
             except Exception:
                 ri = 3
-            self.config = {"sound": sound_var.get(), "check_interval": ci, "repeat_interval": ri}
+            ans = answer_var.get()
+            if ans not in ("off", "A", "B", "C", "D"):
+                ans = "off"
+            try:
+                delay = float(delay_var.get())
+                if delay < 2 or delay > 120:
+                    raise ValueError
+            except Exception:
+                delay = 10
+            self.config = {
+                "sound": sound_var.get(), "check_interval": ci, "repeat_interval": ri,
+                "auto_answer": ans, "auto_delay": delay,
+            }
             save_config(self.config)
+            # 重置自动答题状态，让新配置立即对当前题目生效
+            self.question_start_time = time.time()
+            self.auto_answered = False
             # 立即刷新主界面文案，避免仍显示旧间隔
             try:
                 found = self.prompt_active
@@ -760,10 +883,10 @@ class ReminderApp:
 
         tk.Button(win, text="试听", command=try_sound, font=("Microsoft YaHei", 10),
                   bg=CARD, fg="#5A6B7A", relief=tk.FLAT, bd=0, cursor="hand2",
-                  highlightbackground=LINE, highlightthickness=1).place(x=24, y=356, width=90, height=34)
+                  highlightbackground=LINE, highlightthickness=1).place(x=24, y=492, width=90, height=34)
         tk.Button(win, text="保存", command=do_save, font=("Microsoft YaHei", 11, "bold"),
                   bg=BLUE, fg="#ffffff", activebackground="#1976D2", activeforeground="#ffffff",
-                  relief=tk.FLAT, bd=0, cursor="hand2").place(x=286, y=356, width=90, height=34)
+                  relief=tk.FLAT, bd=0, cursor="hand2").place(x=286, y=492, width=90, height=34)
 
     def _close_settings(self, win):
         self._settings_win = None
