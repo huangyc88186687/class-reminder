@@ -50,6 +50,8 @@ user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 user32.SetForegroundWindow.restype = wintypes.BOOL
 user32.IsIconic.argtypes = [wintypes.HWND]
 user32.IsIconic.restype = wintypes.BOOL
+user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+user32.GetSystemMetrics.restype = ctypes.c_int
 # 鼠标穿透所需的窗口扩展样式读写（64 位下必须用 Ptr 版本）
 if ctypes.sizeof(ctypes.c_void_p) == 8:
     _get_long = user32.GetWindowLongPtrW
@@ -67,7 +69,7 @@ WS_EX_TRANSPARENT = 0x20
 SW_RESTORE = 9
 
 APP_NAME = "网课做题提醒"
-VERSION = "3.1"
+VERSION = "3.2"
 
 # 提交按钮模板（base64 内嵌 PNG，保持 exe 单文件零依赖）
 SUBMIT_TPL_B64 = (
@@ -394,6 +396,23 @@ def click_at(x, y):
         return False
 
 
+def phys_to_logical(x, y, img_size):
+    """把 ImageGrab 的物理像素坐标换算成 SetCursorPos 用的逻辑坐标。
+    Windows 高 DPI 缩放下两者不一致（例如物理 2560x1600、逻辑 1707x1067），
+    不换算会导致点击落到屏幕外或偏位。
+    """
+    try:
+        img_w, img_h = img_size
+        screen_w = user32.GetSystemMetrics(0)  # SM_CXSCREEN，逻辑像素
+        screen_h = user32.GetSystemMetrics(1)
+        if screen_w > 0 and screen_h > 0 and img_w > 0 and img_h > 0:
+            x = x * screen_w / img_w
+            y = y * screen_h / img_h
+    except Exception:
+        pass
+    return int(round(x)), int(round(y))
+
+
 def make_click_through(window):
     """让窗口鼠标穿透：点击直接落到下层网课窗口，不弹窗本身拦住。"""
     try:
@@ -417,14 +436,6 @@ def focus_class_window():
             user32.ShowWindow(hwnd, SW_RESTORE)
             time.sleep(0.35)
         user32.ShowWindow(hwnd, 5)  # SW_SHOW
-        # Windows 前台锁定会拦截后台进程的 SetForegroundWindow，
-        # 先轻点一下 ALT 让系统认为发生了用户输入，置前才会生效。
-        try:
-            user32.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_void_p]
-            user32.keybd_event(0x12, 0, 0, None)   # ALT down
-            user32.keybd_event(0x12, 0, 2, None)   # ALT up
-        except Exception:
-            pass
         user32.BringWindowToTop(hwnd)
         user32.SetForegroundWindow(hwnd)
         time.sleep(0.3)
@@ -762,9 +773,11 @@ class ReminderApp:
         try:
             remain = self.countdown_deadline - time.time()
             sec = max(0, int(math.ceil(remain)))
-            self.countdown_label.configure(
-                text=f"{sec} 秒后自动选 {self.countdown_choice} 并提交"
-            )
+            if sec > 0:
+                text = f"{sec} 秒后自动选 {self.countdown_choice} 并提交"
+            else:
+                text = f"正在识别选项，将自动选 {self.countdown_choice} 并提交…"
+            self.countdown_label.configure(text=text)
         except Exception:
             pass
         self.root.after(250, self._tick_countdown)
@@ -822,8 +835,10 @@ class ReminderApp:
             detected = False
             submit_box = None
             circles = []
+            img_size = (user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))
             try:
                 img = ImageGrab.grab()  # 全屏物理像素
+                img_size = img.size
                 arr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
                 submit_box = find_submit_button(arr, require_bottom=True)
                 if submit_box is not None:
@@ -846,11 +861,13 @@ class ReminderApp:
                 self.question_start_time = now
                 self.auto_answered = False
                 self.msg_queue.put(("status", "状态：发现题目，请及时作答！"))
-                self.msg_queue.put(("remind", None))
+                # 开启自动答题时用顶部倒计时条代替大提醒框，避免弹窗遮挡网课界面
+                if not auto_on:
+                    self.msg_queue.put(("remind", None))
             elif detected and self.prompt_active:
-                # 同一道题未做，按设定间隔重复提醒
+                # 同一道题未做，按设定间隔重复提醒（自动答题模式下不弹大框）
                 repeat_min = float(self.config.get("repeat_interval", 3) or 0)
-                if repeat_min > 0 and now - self.last_remind_time >= repeat_min * 60:
+                if repeat_min > 0 and not auto_on and now - self.last_remind_time >= repeat_min * 60:
                     self.last_remind_time = now
                     self.msg_queue.put(("remind", None))
 
@@ -862,19 +879,23 @@ class ReminderApp:
                         self.msg_queue.put(("countdown", (self.question_start_time + delay, choice)))
                     elif circles:
                         self.auto_answered = True   # 先置位，防止重复点击
-                        # 关键：先撤掉提醒弹窗，再把网课窗口切到前台，否则点击会落在弹窗上
+                        # 收起倒计时条、顺手关掉可能残留的旧弹窗，再把网课窗口切前台
                         self.msg_queue.put(("countdown_hide", None))
                         self.msg_queue.put(("close_popup", None))
-                        time.sleep(0.4)
+                        time.sleep(0.3)
                         focus_class_window()
                         idx = ord(choice) - ord('A')
                         if idx < len(circles):
                             cx, cy = circles[idx]
-                            click_at(cx, cy)
+                            lx, ly = phys_to_logical(cx, cy, img_size)
+                            click_at(lx, ly)
                             time.sleep(0.35)
-                            click_at(submit_box[0] + submit_box[2] // 2,
-                                     submit_box[1] + submit_box[3] // 2)
-                        self.msg_queue.put(("status", "状态：已自动选择 %s 并提交" % choice))
+                            sx = submit_box[0] + submit_box[2] // 2
+                            sy = submit_box[1] + submit_box[3] // 2
+                            sx, sy = phys_to_logical(sx, sy, img_size)
+                            click_at(sx, sy)
+                            self.msg_queue.put(("status", "状态：已自动选择 %s 并提交" % choice))
+                    # 超时但没识别到圆圈：不置位，保持倒计时条（UI 显示"正在识别选项…"），下一帧重试
             elif not detected and self.prompt_active:
                 self.prompt_active = False
                 self.msg_queue.put(("countdown_hide", None))
