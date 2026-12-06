@@ -1245,6 +1245,8 @@ class ReminderApp:
         BLUE_LIGHT = "#E8F4FE"
         BG = "#F7FBFF"
         CARD = "#FFFFFF"
+        # 供 _apply_status_style 等方法使用（状态卡需要在 build_ui 之外重绘）
+        self.CARD_COLOR = CARD
         TEXT = "#263238"
         MUTED = "#7A8C9B"
         LINE = "#E4EFF8"
@@ -1269,25 +1271,25 @@ class ReminderApp:
         sep.place(x=20, y=80, width=420)
 
         # 状态卡片
-        c1 = tk.Canvas(self.root, width=420, height=70, highlightthickness=0, bd=0, bg=BG)
-        c1.place(x=20, y=94)
-        _round_rect(c1, 0, 0, 420, 70, 10, CARD)
+        # 状态卡片：发现题目时整卡变浅红底 + 红色感叹号图标；监控中白底 + 绿色对勾。
+        # 状态只靠这一处表达，不再放冗余的文字徽章。
+        self.status_card = tk.Canvas(self.root, width=420, height=70, highlightthickness=0, bd=0, bg=BG)
+        self.status_card.place(x=20, y=94)
+        _round_rect(self.status_card, 0, 0, 420, 70, 10, CARD)
 
         self.status_lamp = tk.Canvas(self.root, width=40, height=40, highlightthickness=0, bd=0, bg=CARD)
         self.status_lamp.place(x=36, y=109)
-        self.lamp_item = None
-        self._draw_lamp(False)
 
         self.status_title = tk.StringVar(value="正在监控中")
         _ci = self.config.get("check_interval", 1.5)
         self.status_desc = tk.StringVar(value=f"每 {_ci} 秒检测一次，发现题目立即提醒")
-        tk.Label(self.root, textvariable=self.status_title, font=("Microsoft YaHei", 13, "bold"),
-                 fg=TEXT, bg=CARD).place(x=86, y=111)
-        tk.Label(self.root, textvariable=self.status_desc, font=("Microsoft YaHei", 9),
-                 fg=MUTED, bg=CARD).place(x=86, y=136)
-        self.badge = tk.Label(self.root, text="运行中", font=("Microsoft YaHei", 9, "bold"),
-                              fg=BLUE_DARK, bg=BLUE_LIGHT, padx=9, pady=3)
-        self.badge.place(x=350, y=114)
+        self.status_title_label = tk.Label(self.root, textvariable=self.status_title, font=("Microsoft YaHei", 13, "bold"),
+                                           fg=TEXT, bg=CARD)
+        self.status_title_label.place(x=86, y=111)
+        self.status_desc_label = tk.Label(self.root, textvariable=self.status_desc, font=("Microsoft YaHei", 9),
+                                          fg=MUTED, bg=CARD)
+        self.status_desc_label.place(x=86, y=136)
+        self._apply_status_style(False)
 
         # 设置卡片
         c2 = tk.Canvas(self.root, width=420, height=56, highlightthickness=0, bd=0, bg=BG)
@@ -1348,14 +1350,33 @@ class ReminderApp:
         tk.Label(self.root, text="关闭窗口最小化到托盘 · 右键托盘图标退出 · 仅弹窗无声音",
                  font=("Microsoft YaHei", 8), fg="#A9B8C4", bg=BG).place(x=20, y=370)
 
+    def _apply_status_style(self, found):
+        """发现题目→浅红底卡片 + 红色感叹号图标；监控中→白底 + 绿色对勾。"""
+        card = "#FFF5F4" if found else self.CARD_COLOR
+        # 卡片圆角矩形重画（画布上旧的圆角矩形会被 delete("all") 清掉）
+        self.status_card.delete("all")
+        _round_rect(self.status_card, 0, 0, 420, 70, 10, card)
+        self.status_lamp.configure(bg=card)
+        self.status_title_label.configure(bg=card)
+        self.status_desc_label.configure(bg=card)
+        self._draw_lamp(found)
+
     def _draw_lamp(self, found):
         c = self.status_lamp
         c.delete("all")
-        color = "#FF6B6B" if found else "#1DB98A"
-        halo = "#FFE0E0" if found else "#D8F5EA"
-        c.create_oval(6, 6, 38, 38, fill=halo, outline="")
-        c.create_oval(13, 13, 31, 31, fill=color, outline="")
-        c.create_oval(19, 19, 25, 25, fill="#ffffff", outline="")
+        color = "#FF5A52" if found else "#22B573"
+        halo = "#FDDDDB" if found else "#D6F1E4"
+        c.create_oval(4, 4, 36, 36, fill=halo, outline="")
+        c.create_oval(9, 9, 31, 31, fill=color, outline="")
+        if found:
+            # 白色感叹号：细竖条 + 圆点
+            c.create_oval(18.6, 13.5, 21.4, 22.5, fill="#ffffff", outline="")
+            c.create_oval(18.6, 24.5, 21.4, 27.3, fill="#ffffff", outline="")
+        else:
+            # 白色对勾
+            c.create_line(14.5, 20.5, 18.5, 24.5, 25.5, 15.5,
+                          fill="#ffffff", width=3,
+                          joinstyle="round", capstyle="round", smooth=True)
 
     def _draw_switch(self, canvas, on):
         canvas.delete("all")
@@ -1573,15 +1594,10 @@ class ReminderApp:
                 if kind == "status":
                     self.status_var.set(data)
                     found = "发现题目" in data
-                    self._draw_lamp(found)
-                    self.status_title.set("发现题目，请及时作答！" if found else "正在监控中")
+                    self._apply_status_style(found)
+                    self.status_title.set("发现题目，请及时作答" if found else "正在监控中")
                     _ci = self.config.get("check_interval", 1.5)
                     self.status_desc.set("检测到老师发题，请立即作答" if found else f"每 {_ci} 秒检测一次，发现题目立即提醒")
-                    self.badge.configure(
-                        text="已发现题目" if found else "运行中",
-                        fg="#FF7043" if found else "#2196F3",
-                        bg="#FFF0EB" if found else "#E8F4FE",
-                    )
                 elif kind == "remind":
                     self.show_popup()
                 elif kind == "close_popup":
@@ -1910,7 +1926,8 @@ class ReminderApp:
             # 立即刷新主界面文案，避免仍显示旧间隔
             try:
                 found = self.prompt_active
-                self.status_title.set("发现题目，请及时作答！" if found else "正在监控中")
+                self._apply_status_style(found)
+                self.status_title.set("发现题目，请及时作答" if found else "正在监控中")
                 self.status_desc.set(
                     "检测到老师发题，请立即作答" if found
                     else "每 %g 秒检测一次，发现题目立即提醒" % ci
