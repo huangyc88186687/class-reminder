@@ -1,0 +1,6 @@
+# 统一使用 LF 行尾，避免 CRLF/LF 差异导致本地与远程 blob SHA 不一致
+* text=auto eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.ico binary
