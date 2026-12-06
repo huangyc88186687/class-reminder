@@ -819,8 +819,10 @@ def detect_eggs(img_bgr):
     crop = img_bgr[oy:int(0.94*H0), 0:int(0.72*W0)]
     if crop.size == 0:
         return [], []
-    # 560px 以下不再放大：直接使用原图，避免低分辨率屏幕丢失彩蛋细节。
-    work_w = max(EGG_WORK_W, crop.shape[1])
+    # 统一归一化到固定小图：真机 2560×1600 实测全尺寸检测一轮 3.5 秒，
+    # 5 秒游戏根本来不及点击；小图约 0.25 秒/轮。真实屏幕是原生渲染，
+    # 归一化不会像"缩放过的合成图再缩小"那样丢细节。
+    work_w = EGG_WORK_W
     sc = work_w / crop.shape[1]
     work = cv2.resize(crop, (work_w, max(1, int(crop.shape[0]*sc))))
     H, W = work.shape[:2]
@@ -1611,8 +1613,13 @@ class ReminderApp:
                 arr = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR)
                 submit_box = find_submit_button(arr, require_bottom=True)
                 if submit_box is not None:
-                    detected = True
                     circles = find_option_circles(arr, submit_box)
+                    # 「举手」按钮与「提交」模板外观相近（实测分数 0.889），
+                    # 但它旁边永远没有选项圆圈。新题目必须提交按钮和圆圈同时
+                    # 出现才认定；已处于提醒状态后只看提交按钮——孩子选中选项
+                    # 后圆圈会变色，若仍要求圆圈会把提醒提前关掉。
+                    if circles or self.prompt_active:
+                        detected = True
             except Exception:
                 pass
 
