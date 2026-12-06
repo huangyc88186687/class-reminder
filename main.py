@@ -69,7 +69,7 @@ WS_EX_TRANSPARENT = 0x20
 SW_RESTORE = 9
 
 APP_NAME = "网课做题提醒"
-VERSION = "3.3"
+VERSION = "3.4"
 
 # 单实例检测：用命名 Mutex 保证同一会话只运行一个实例
 _SINGLE_INSTANCE_HANDLE = None
@@ -112,38 +112,58 @@ def find_existing_app_window():
 
 
 def show_already_running_notice():
-    """提示已有一个实例在运行（独立置顶窗口，绝不藏在主窗口后面）。"""
+    """提示已有一个实例在运行（独立置顶窗口，显示 5 秒倒计时后自动关闭）。"""
     root = tk.Tk()   # 窗口自身就是主窗口，不再用隐藏的 Toplevel
     root.title(APP_NAME)
     root.overrideredirect(True)          # 无边框
     root.attributes("-topmost", True)
-    root.configure(bg="#E53935")
-    w, h = 420, 180
+    root.configure(bg="#1976D2")
+    w, h = 420, 200
     x = (root.winfo_screenwidth() - w) // 2
     y = (root.winfo_screenheight() - h) // 2
     root.geometry(f"{w}x{h}+{x}+{y}")
 
-    outer = tk.Frame(root, bg="#E53935", padx=3, pady=3)
+    outer = tk.Frame(root, bg="#1976D2", padx=3, pady=3)
     outer.pack(fill=tk.BOTH, expand=True)
     body = tk.Frame(outer, bg="#FFFFFF")
     body.pack(fill=tk.BOTH, expand=True)
     tk.Label(body, text="已经在运行了", font=("Microsoft YaHei", 17, "bold"),
-             fg="#C62828", bg="#FFFFFF").pack(pady=(20, 6))
+             fg="#1565C0", bg="#FFFFFF").pack(pady=(16, 6))
     tk.Label(body, text="程序已在后台运行，不会重复打开。\n可在屏幕右下角系统托盘找到它。",
              font=("Microsoft YaHei", 10), fg="#546E7A", bg="#FFFFFF",
              justify=tk.CENTER).pack()
 
+    countdown_var = tk.StringVar(value="5 秒后自动关闭")
+    tk.Label(body, textvariable=countdown_var, font=("Microsoft YaHei", 9),
+             fg="#90A4AE", bg="#FFFFFF").pack(pady=(10, 0))
+
+    closed = {"done": False}
+
     def close():
+        if closed["done"]:
+            return
+        closed["done"] = True
         try:
             root.destroy()
         except Exception:
             pass
 
     tk.Button(body, text="确 定", command=close, font=("Microsoft YaHei", 11, "bold"),
-              bg="#C62828", fg="#FFFFFF", activebackground="#E53935",
+              bg="#1976D2", fg="#FFFFFF", activebackground="#1E88E5",
               activeforeground="#FFFFFF", relief=tk.FLAT, bd=0,
-              width=14, cursor="hand2").pack(pady=(14, 0))
-    root.after(8000, close)   # 8 秒无人点击也自动关闭
+              width=14, cursor="hand2").pack(pady=(8, 0))
+
+    deadline = time.time() + 5
+    def tick():
+        if closed["done"]:
+            return
+        remain = deadline - time.time()
+        if remain <= 0:
+            close()
+            return
+        countdown_var.set("%d 秒后自动关闭" % int(math.ceil(remain)))
+        root.after(250, tick)
+    root.after(250, tick)
     root.lift()
     root.attributes("-topmost", True)
     root.mainloop()
