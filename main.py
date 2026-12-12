@@ -13,7 +13,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 import pystray
-from PIL import Image, ImageDraw, ImageGrab, ImageTk
+from PIL import Image, ImageDraw, ImageGrab, ImageTk, ImageFilter
 import winreg
 import ctypes
 from ctypes import wintypes
@@ -69,7 +69,7 @@ WS_EX_TRANSPARENT = 0x20
 SW_RESTORE = 9
 
 APP_NAME = "网课做题提醒"
-VERSION = "3.6"
+VERSION = "3.7"
 
 # 单实例检测：用命名 Mutex 保证同一会话只运行一个实例
 _SINGLE_INSTANCE_HANDLE = None
@@ -127,14 +127,14 @@ def show_already_running_notice():
     outer.pack(fill=tk.BOTH, expand=True)
     body = tk.Frame(outer, bg="#FFFFFF")
     body.pack(fill=tk.BOTH, expand=True)
-    tk.Label(body, text="已经在运行了", font=("Microsoft YaHei", 16, "bold"),
+    tk.Label(body, text="已经在运行了", font=(FONT_NAME, 16, "bold"),
              fg=BLUE_DARK, bg="#FFFFFF").pack(pady=(16, 6))
     tk.Label(body, text="程序已在后台运行，不会重复打开。\n可在屏幕右下角系统托盘找到它。",
-             font=("Microsoft YaHei", 10), fg=MUTED, bg="#FFFFFF",
+             font=(FONT_NAME, 10), fg=MUTED, bg="#FFFFFF",
              justify=tk.CENTER).pack()
 
     countdown_var = tk.StringVar(value="5 秒后自动关闭")
-    tk.Label(body, textvariable=countdown_var, font=("Microsoft YaHei", 9),
+    tk.Label(body, textvariable=countdown_var, font=(FONT_NAME, 9),
              fg=MUTED, bg="#FFFFFF").pack(pady=(10, 0))
 
     closed = {"done": False}
@@ -148,7 +148,7 @@ def show_already_running_notice():
         except Exception:
             pass
 
-    tk.Button(body, text="确 定", command=close, font=("Microsoft YaHei", 11, "bold"),
+    tk.Button(body, text="确 定", command=close, font=(FONT_NAME, 11, "bold"),
               bg=BLUE_DARK, fg="#FFFFFF", activebackground=BLUE_DEEP,
               activeforeground="#FFFFFF", relief=tk.FLAT, bd=0,
               width=14, cursor="hand2").pack(pady=(8, 0))
@@ -1199,6 +1199,113 @@ DANGER = "#FF5A52"       # 状态图标红
 DANGER_HALO = "#FDDDDB"  # 状态图标红晕
 OK = "#22B573"           # 状态图标绿
 OK_HALO = "#D6F1E4"      # 状态图标绿晕
+# 尺度令牌：圆角取 4/8/12/16 刻度；间距只用 4/8/12/16/24
+FONT_NAME = "Microsoft YaHei"
+RADIUS_CARD = 16
+RADIUS_BTN = 12
+GAP_BLOCK = 16           # 块外间距（卡片之间）
+EDGE_CONTROL = "#6E8090"  # 交互控件边界色（对浅底 ≥3:1，WCAG 1.4.11）
+SWITCH_OFF = "#C3D2E2"   # 开关关闭态轨道（白卡上边界可辨）
+FOCUS_RING = "#1565C0"   # 焦点环（白底 5.7:1 / 浅蓝底 5.2:1）
+
+
+def _sys_anim_enabled():
+    """读系统「减少动态效果」设置；用户关闭动画时全部降级为直接呈现。"""
+    try:
+        v = ctypes.c_int(1)
+        ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(v), 0)
+        return bool(v.value)
+    except Exception:
+        return True
+
+
+# ---------- 液态玻璃渲染：对自绘渐变底做真高斯模糊，叠加色调 / 亮边 / 高光 / 软阴影 ----------
+
+def _hex_rgb(value):
+    value = value.lstrip("#")
+    return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _rgb_hex(r, g, b):
+    return "#%02X%02X%02X" % (max(0, min(255, int(r))), max(0, min(255, int(g))),
+                              max(0, min(255, int(b))))
+
+
+def _lerp_color(c1, c2, t):
+    a, b = _hex_rgb(c1), _hex_rgb(c2)
+    return _rgb_hex(*(a[i] + (b[i] - a[i]) * t for i in range(3)))
+
+
+def _make_bg_gradient(w, h):
+    """液态玻璃底图：柔和蓝白纵向渐变 + 左上柔光晕。"""
+    top, bottom = (234, 244, 253), (214, 234, 250)
+    col = Image.new("RGB", (1, h))
+    px = col.load()
+    for y in range(h):
+        t = y / max(h - 1, 1)
+        px[0, y] = tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3))
+    img = col.resize((w, h))
+    glow = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(glow).ellipse([-int(w * 0.3), -int(h * 0.4), int(w * 0.72), int(h * 0.42)], fill=80)
+    glow = glow.filter(ImageFilter.GaussianBlur(int(h * 0.16)))
+    return Image.composite(Image.new("RGB", (w, h), (255, 255, 255)), img, glow)
+
+
+GLASS_PAD = 14  # 卡片图外扩边距，容纳软阴影
+
+
+def _glass_card(bg_blurred, x, y, w, h, r=16, tint=(255, 255, 255), frost=0.70):
+    """磨砂玻璃卡片。bg_blurred 为整窗渐变的模糊版；
+    frost=0 全透出模糊底，frost=1 纯色实体。返回 RGBA 图（含 pad 边距与软阴影）。"""
+    W, H = w + GLASS_PAD * 2, h + GLASS_PAD * 2
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    # 软阴影：带蓝灰色调比纯黑自然
+    sh = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle(
+        [GLASS_PAD + 1, GLASS_PAD + 5, GLASS_PAD + w - 1, GLASS_PAD + h + 5],
+        radius=r, fill=(40, 70, 110, 62))
+    img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(6)))
+    # 卡体：真实模糊的背景区域 + 色调叠加
+    body = bg_blurred.crop((x, y, x + w, y + h)).convert("RGBA")
+    body = Image.blend(body, Image.new("RGBA", (w, h), tint + (255,)), frost)
+    # 斜向高光带（玻璃受光面）
+    sheen = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(sheen).polygon(
+        [(0, 0), (int(w * 0.62), 0), (int(w * 0.16), h), (0, h)], fill=(255, 255, 255, 36))
+    sheen = sheen.filter(ImageFilter.GaussianBlur(8))
+    body.alpha_composite(sheen)
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, w - 1, h - 1], radius=r, fill=255)
+    img.paste(body, (GLASS_PAD, GLASS_PAD), mask)
+    # 亮边：外圈 1px 亮线 + 内圈柔光，模拟玻璃折射轮廓
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([GLASS_PAD, GLASS_PAD, GLASS_PAD + w - 1, GLASS_PAD + h - 1],
+                        radius=r, outline=(255, 255, 255, 170), width=1)
+    d.rounded_rectangle([GLASS_PAD + 2, GLASS_PAD + 2, GLASS_PAD + w - 3, GLASS_PAD + h - 3],
+                        radius=max(r - 2, 4), outline=(255, 255, 255, 80), width=1)
+    return img
+
+
+def _frost_hex(bg_blurred, x, y, w, h, tint, frost):
+    """取样磨砂卡体的平均色（供叠在卡面上的原生控件做背景色）。"""
+    body = bg_blurred.crop((x, y, x + w, y + h)).convert("RGB")
+    r, g, b = body.resize((1, 1), Image.BILINEAR).getpixel((0, 0))
+    tr, tg, tb = tint
+    return _rgb_hex(r + (tr - r) * frost, g + (tg - g) * frost, b + (tb - b) * frost)
+
+
+def _draw_lamp_pil(draw, ox, oy, found):
+    """状态灯图标画在玻璃卡图内。ox/oy 为灯 40x40 区域左上角在图内的坐标。"""
+    color = _hex_rgb(DANGER if found else OK)
+    halo = _hex_rgb(DANGER_HALO if found else OK_HALO)
+    draw.ellipse([ox + 4, oy + 4, ox + 36, oy + 36], fill=halo + (255,))
+    draw.ellipse([ox + 9, oy + 9, ox + 31, oy + 31], fill=color + (255,))
+    if found:
+        draw.ellipse([ox + 18.6, oy + 13.5, ox + 21.4, oy + 22.5], fill=(255, 255, 255, 255))
+        draw.ellipse([ox + 18.6, oy + 24.5, ox + 21.4, oy + 27.3], fill=(255, 255, 255, 255))
+    else:
+        draw.line([ox + 14.5, oy + 20.5, ox + 18.5, oy + 24.5, ox + 25.5, oy + 15.5],
+                  fill=(255, 255, 255, 255), width=3, joint="curve")
 
 
 def _round_rect(canvas, x1, y1, x2, y2, r, fill, outline=""):
@@ -1254,6 +1361,8 @@ class ReminderApp:
         self.root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
 
         self.status_var = tk.StringVar(value="状态：监控中，未发现题目")
+        self.status_title = tk.StringVar(value="正在监控中")
+        self.status_desc = tk.StringVar(value=f"每 {self.config.get('check_interval', 1.5)} 秒检测一次，发现题目立即提醒")
         self.autostart_var = tk.BooleanVar(value=self.is_autostart())
         self.egg_var = tk.BooleanVar(value=bool(self.config.get("egg_catch", False)))
         self.egg_desc = tk.StringVar(value=self._egg_desc_text())
@@ -1262,161 +1371,320 @@ class ReminderApp:
         self.root.after(200, self.process_queue)
 
     def build_ui(self):
-        """清爽天蓝桌面工具风格主界面。颜色统一取模块级设计令牌。"""
+        """液态玻璃主界面：单画布 + 渐变底 + 真磨砂卡片 + 短时缓动动画。"""
         self.CARD_COLOR = CARD
+        W, H = 460, 428
+        self._ui_imgs = []            # PhotoImage 引用，防 GC
+        self._buttons = {}
+        self._switches = {}
+        self._status_found = False
+        self._status_anim = None
+        self._anim = _sys_anim_enabled()  # 系统开启「减少动态效果」时全部动画降级为直接呈现
 
-        self.root.configure(bg=BG)
+        bg = _make_bg_gradient(W, H)
+        self._bg_blur = bg.filter(ImageFilter.GaussianBlur(16))
+        self.cv = tk.Canvas(self.root, width=W, height=H, highlightthickness=0, bd=0)
+        self.cv.pack(fill=tk.BOTH, expand=True)
+        ph = ImageTk.PhotoImage(bg)
+        self._ui_imgs.append(ph)
+        self.cv.create_image(0, 0, image=ph, anchor="nw")
 
-        # 品牌区
-        icon = tk.Canvas(self.root, width=46, height=46, highlightthickness=0, bd=0, bg=BG)
-        icon.place(x=20, y=22)
-        icon.create_oval(2, 2, 44, 44, fill=BLUE, outline="")
-        icon.create_rectangle(13, 15, 33, 31, fill="#ffffff", outline="")
-        icon.create_line(23, 15, 23, 31, fill=BLUE, width=2)
-        icon.create_line(12, 33, 34, 33, fill="#ffffff", width=2)
-        tk.Label(self.root, text="网课做题提醒", font=("Microsoft YaHei", 16, "bold"),
-                 fg=TEXT, bg=BG).place(x=78, y=26)
-        tk.Label(self.root, text="自动识别题目 · 及时提醒作答", font=("Microsoft YaHei", 9),
-                 fg=MUTED, bg=BG).place(x=78, y=52)
-        tk.Label(self.root, text="v" + VERSION, font=("Microsoft YaHei", 9),
-                 fg=MUTED, bg=BG).place(x=402, y=30)
+        # ---- 品牌区 ----
+        self.cv.create_oval(22, 24, 64, 66, fill=BLUE, outline="")
+        self.cv.create_rectangle(33, 37, 53, 53, fill="#ffffff", outline="")
+        self.cv.create_line(43, 37, 43, 53, fill=BLUE, width=2)
+        self.cv.create_line(32, 55, 54, 55, fill="#ffffff", width=2)
+        self.cv.create_text(78, 26, anchor="nw", text="网课做题提醒",
+                            font=(FONT_NAME, 16, "bold"), fill=TEXT)
+        self.cv.create_text(78, 52, anchor="nw", text="自动识别题目 · 及时提醒作答",
+                            font=(FONT_NAME, 9), fill=MUTED)
+        self.cv.create_text(440, 30, anchor="ne", text="v" + VERSION,
+                            font=(FONT_NAME, 9), fill=MUTED)
+        self.cv.create_line(20, 80, 440, 80, fill="#C6DCF0")
 
-        sep = tk.Frame(self.root, bg=LINE, height=1)
-        sep.place(x=20, y=80, width=420)
+        # ---- 状态卡片（整卡 + 状态灯预渲染成两帧，切换时交叉淡化）----
+        card_idle = _glass_card(self._bg_blur, 20, 94, 420, 70, r=RADIUS_CARD, frost=0.70)
+        _draw_lamp_pil(ImageDraw.Draw(card_idle), 30, 29, False)
+        card_found = _glass_card(self._bg_blur, 20, 94, 420, 70, r=16,
+                                 tint=(255, 232, 229), frost=0.58)
+        _draw_lamp_pil(ImageDraw.Draw(card_found), 30, 29, True)
+        self._card_idle_img, self._card_found_img = card_idle, card_found
+        self._status_cur_img = card_idle
+        self._card_photo = ImageTk.PhotoImage(card_idle)
+        self._ui_imgs.append(self._card_photo)
+        self._card_item = self.cv.create_image(20 - GLASS_PAD, 94 - GLASS_PAD,
+                                               image=self._card_photo, anchor="nw")
 
-        # 状态卡片
-        # 状态卡片：发现题目时整卡变浅红底 + 红色感叹号图标；监控中白底 + 绿色对勾。
-        # 状态只靠这一处表达，不再放冗余的文字徽章。
-        self.status_card = tk.Canvas(self.root, width=420, height=70, highlightthickness=0, bd=0, bg=BG)
-        self.status_card.place(x=20, y=94)
-        _round_rect(self.status_card, 0, 0, 420, 70, 10, CARD)
+        self._t_status_title = self.cv.create_text(
+            86, 111, anchor="nw", text=self.status_title.get(),
+            font=(FONT_NAME, 13, "bold"), fill=TEXT)
+        self._t_status_desc = self.cv.create_text(
+            86, 136, anchor="nw", text=self.status_desc.get(),
+            font=(FONT_NAME, 9), fill=MUTED)
 
-        self.status_lamp = tk.Canvas(self.root, width=40, height=40, highlightthickness=0, bd=0, bg=CARD)
-        self.status_lamp.place(x=36, y=109)
+        # ---- 设置卡片 / 抢彩蛋卡片 ----
+        self._paste_card(self._bg_blur, 20, 180, 420, 56, r=RADIUS_CARD)
+        self._paste_card(self._bg_blur, 20, 252, 420, 56, r=RADIUS_CARD)
+        self.cv.create_text(36, 192, anchor="nw", text="开机自动启动",
+                            font=(FONT_NAME, 10, "bold"), fill=TEXT)
+        self.cv.create_text(36, 214, anchor="nw", text="开机后自动在托盘运行",
+                            font=(FONT_NAME, 9), fill=MUTED)
+        self._create_switch(374, 194, bool(self.autostart_var.get()), "autostart")
+        self.cv.create_text(36, 264, anchor="nw", text="自动抢彩蛋",
+                            font=(FONT_NAME, 10, "bold"), fill=TEXT)
+        self._t_egg_desc = self.cv.create_text(36, 286, anchor="nw", text=self.egg_desc.get(),
+                                               font=(FONT_NAME, 9), fill=MUTED)
+        self._create_switch(374, 266, bool(self.egg_var.get()), "egg")
 
-        self.status_title = tk.StringVar(value="正在监控中")
-        _ci = self.config.get("check_interval", 1.5)
-        self.status_desc = tk.StringVar(value=f"每 {_ci} 秒检测一次，发现题目立即提醒")
-        self.status_title_label = tk.Label(self.root, textvariable=self.status_title, font=("Microsoft YaHei", 13, "bold"),
-                                           fg=TEXT, bg=CARD)
-        self.status_title_label.place(x=86, y=111)
-        self.status_desc_label = tk.Label(self.root, textvariable=self.status_desc, font=("Microsoft YaHei", 9),
-                                          fg=MUTED, bg=CARD)
-        self.status_desc_label.place(x=86, y=136)
-        self._apply_status_style(False)
+        # ---- 操作按钮 ----
+        self._glass_button(20, 324, 132, 42, "立即提醒", self.manual_remind,
+                           primary=True, font=(FONT_NAME, 11, "bold"))
+        self._glass_button(164, 324, 132, 42, "设置", self.open_settings,
+                           font=(FONT_NAME, 11))
+        self._glass_button(308, 324, 132, 42, "最小化到托盘", self.hide_to_tray,
+                           font=(FONT_NAME, 11))
 
-        # 设置卡片（卡片间距 16px > 卡内留白，保持分组关系可辨）
-        c2 = tk.Canvas(self.root, width=420, height=56, highlightthickness=0, bd=0, bg=BG)
-        c2.place(x=20, y=180)
-        _round_rect(c2, 0, 0, 420, 56, 10, CARD)
-        tk.Label(self.root, text="开机自动启动", font=("Microsoft YaHei", 10, "bold"),
-                 fg=TEXT, bg=CARD).place(x=36, y=192)
-        tk.Label(self.root, text="开机后自动在托盘运行", font=("Microsoft YaHei", 9),
-                 fg=MUTED, bg=CARD).place(x=36, y=214)
+        self.cv.create_text(20, 382, anchor="nw",
+                            text="关闭窗口最小化到托盘 · 右键托盘图标退出 · 仅弹窗无声音",
+                            font=(FONT_NAME, 9), fill=MUTED)
 
-        self.toggle = tk.Canvas(self.root, width=48, height=28, highlightthickness=0, bd=0, bg=CARD)
-        self.toggle.place(x=374, y=194)
-        self.toggle.bind("<Button-1>", self._on_toggle)
-        self._draw_toggle(self.autostart_var.get())
+        # ---- 文案变量接到画布文本 ----
+        self.status_title.trace_add(
+            "write", lambda *_: self.cv.itemconfig(self._t_status_title, text=self.status_title.get()))
+        self.status_desc.trace_add(
+            "write", lambda *_: self.cv.itemconfig(self._t_status_desc, text=self.status_desc.get()))
+        self.egg_desc.trace_add(
+            "write", lambda *_: self.cv.itemconfig(self._t_egg_desc, text=self.egg_desc.get()))
+        self._apply_status_style(bool(self.prompt_active))
 
-        # 抢彩蛋卡片
-        c3 = tk.Canvas(self.root, width=420, height=56, highlightthickness=0, bd=0, bg=BG)
-        c3.place(x=20, y=252)
-        _round_rect(c3, 0, 0, 420, 56, 10, CARD)
-        tk.Label(self.root, text="自动抢彩蛋", font=("Microsoft YaHei", 10, "bold"),
-                 fg=TEXT, bg=CARD).place(x=36, y=264)
-        tk.Label(self.root, textvariable=self.egg_desc, font=("Microsoft YaHei", 9),
-                 fg=MUTED, bg=CARD).place(x=36, y=286)
-        self.egg_toggle = tk.Canvas(self.root, width=48, height=28, highlightthickness=0, bd=0, bg=CARD)
-        self.egg_toggle.place(x=374, y=266)
-        self.egg_toggle.bind("<Button-1>", self._on_egg_toggle)
-        self._draw_switch(self.egg_toggle, self.egg_var.get())
+        # ---- 键盘可达性：Tab 循环移动焦点，空格/回车激活，焦点环可视化 ----
+        self._focusables = [
+            ("switch", "autostart", (370, 190, 430, 226)),
+            ("switch", "egg", (370, 262, 430, 298)),
+            ("button", "btn_20_324", (17, 321, 155, 369)),
+            ("button", "btn_164_324", (161, 321, 299, 369)),
+            ("button", "btn_308_324", (305, 321, 443, 369)),
+        ]
+        self._focus_idx = -1
+        self._focus_item = None
+        self.root.bind("<Tab>", self._focus_next)
+        self.root.bind("<Return>", self._focus_activate)
+        self.root.bind("<space>", self._focus_activate)
 
-        # 操作按钮
-        self.remind_btn = tk.Button(
-            self.root, text="立即提醒", command=self.manual_remind,
-            font=("Microsoft YaHei", 11, "bold"), bg=BLUE_DARK, fg="#ffffff",
-            activebackground=BLUE_DEEP, activeforeground="#ffffff",
-            relief=tk.FLAT, bd=0, cursor="hand2",
-        )
-        self.remind_btn.place(x=20, y=324, width=132, height=42)
-        self.remind_btn.bind("<Enter>", lambda e: self.remind_btn.configure(bg=BLUE_DEEP))
-        self.remind_btn.bind("<Leave>", lambda e: self.remind_btn.configure(bg=BLUE_DARK))
+        # ---- 窗口淡入 ----
+        if self._anim:
+            try:
+                self.root.attributes("-alpha", 0.0)
+            except Exception:
+                pass
 
-        self.tray_btn = tk.Button(
-            self.root, text="最小化到托盘", command=self.hide_to_tray,
-            font=("Microsoft YaHei", 11), bg=CARD, fg=MUTED,
-            activebackground=BLUE_LIGHT, activeforeground=TEXT,
-            relief=tk.FLAT, bd=0, cursor="hand2",
-            highlightbackground=LINE, highlightthickness=1,
-        )
-        self.settings_btn = tk.Button(
-            self.root, text="设置", command=self.open_settings,
-            font=("Microsoft YaHei", 11), bg=CARD, fg=MUTED,
-            activebackground=BLUE_LIGHT, activeforeground=TEXT,
-            relief=tk.FLAT, bd=0, cursor="hand2",
-            highlightbackground=LINE, highlightthickness=1,
-        )
-        self.settings_btn.place(x=164, y=324, width=132, height=42)
+            def _fade(i=0):
+                try:
+                    self.root.attributes("-alpha", min((i + 1) / 5.0, 1.0))
+                except Exception:
+                    return
+                if i < 4:
+                    self.root.after(30, _fade, i + 1)
 
-        self.tray_btn.place(x=308, y=324, width=132, height=42)
+            self.root.after(30, _fade)
 
-        tk.Label(self.root, text="关闭窗口最小化到托盘 · 右键托盘图标退出 · 仅弹窗无声音",
-                 font=("Microsoft YaHei", 9), fg=MUTED, bg=BG).place(x=20, y=382)
+    def _focus_next(self, _e=None):
+        """Tab：焦点在 开关×2 + 按钮×3 间循环。"""
+        self._focus_idx = (self._focus_idx + 1) % len(self._focusables)
+        self._focus_draw()
+        return "break"  # 阻止 Tk 默认焦点遍历
+
+    def _focus_draw(self):
+        if self._focus_item:
+            self.cv.delete(self._focus_item)
+            self._focus_item = None
+        if self._focus_idx < 0:
+            return
+        x1, y1, x2, y2 = self._focusables[self._focus_idx][2]
+        self._focus_item = self.cv.create_rectangle(
+            x1, y1, x2, y2, outline=FOCUS_RING, width=2, dash=(4, 3))
+
+    def _focus_activate(self, _e=None):
+        if self._focus_idx < 0:
+            return
+        kind, key, _bb = self._focusables[self._focus_idx]
+        if kind == "switch":
+            self._switches[key]["cmd"]()
+        else:
+            self._buttons[key]["cmd"]()
+
+    def _paste_card(self, bg_blur, x, y, w, h, r=RADIUS_CARD, tint=(255, 255, 255), frost=0.70):
+        """生成磨砂卡片并贴到主画布。"""
+        p = ImageTk.PhotoImage(_glass_card(bg_blur, x, y, w, h, r=r, tint=tint, frost=frost))
+        self._ui_imgs.append(p)
+        return self.cv.create_image(x - GLASS_PAD, y - GLASS_PAD, image=p, anchor="nw")
 
     def _apply_status_style(self, found):
-        """发现题目→浅红底卡片 + 红色感叹号图标；监控中→白底 + 绿色对勾。"""
-        card = DANGER_TINT if found else self.CARD_COLOR
-        # 卡片圆角矩形重画（画布上旧的圆角矩形会被 delete("all") 清掉）
-        self.status_card.delete("all")
-        _round_rect(self.status_card, 0, 0, 420, 70, 10, card)
-        self.status_lamp.configure(bg=card)
-        self.status_title_label.configure(bg=card)
-        self.status_desc_label.configure(bg=card)
-        self._draw_lamp(found)
+        """发现题目→浅红玻璃卡 + 红色感叹号；监控中→白玻璃卡 + 绿色对勾。
+        整卡（含状态灯）预渲染成两帧，切换时 150ms 交叉淡化。"""
+        if self._status_found == found:
+            return
+        self._status_found = found
+        tgt = self._card_found_img if found else self._card_idle_img
+        cur = self._status_cur_img
+        if self._status_anim:
+            for aid in self._status_anim:
+                try:
+                    self.root.after_cancel(aid)
+                except Exception:
+                    pass
+        item = self._card_item
+        if not self._anim:
+            ph = ImageTk.PhotoImage(tgt)
+            self._ui_imgs.append(ph)
+            self.cv.itemconfig(item, image=ph)
+            self._status_cur_img = tgt
+            return
 
-    def _draw_lamp(self, found):
-        c = self.status_lamp
-        c.delete("all")
-        color = DANGER if found else OK
-        halo = DANGER_HALO if found else OK_HALO
-        c.create_oval(4, 4, 36, 36, fill=halo, outline="")
-        c.create_oval(9, 9, 31, 31, fill=color, outline="")
-        if found:
-            # 白色感叹号：细竖条 + 圆点
-            c.create_oval(18.6, 13.5, 21.4, 22.5, fill="#ffffff", outline="")
-            c.create_oval(18.6, 24.5, 21.4, 27.3, fill="#ffffff", outline="")
+        def step(t, cur=cur):
+            ph = ImageTk.PhotoImage(Image.blend(cur, tgt, t))
+            self._ui_imgs.append(ph)
+            self.cv.itemconfig(item, image=ph)
+
+        self._status_anim = [self.root.after(i * 25, step, i / 6.0) for i in range(1, 7)]
+        self._status_cur_img = tgt
+
+    def _create_switch(self, x, y, on, name):
+        """在主画布创建玻璃开关。轨道圆角矩形拼合，滑块可 120ms 缓动。"""
+        color = BLUE if on else SWITCH_OFF
+        x1, y1, x2, y2 = x + 1, y + 4, x + 51, y + 26
+        tag = "sw_" + name
+        ids = [
+            self.cv.create_rectangle(x1 + 11, y1, x2 - 11, y2, fill=color, outline="", tags=tag),
+            self.cv.create_rectangle(x1, y1 + 11, x2, y2 - 11, fill=color, outline="", tags=tag),
+            self.cv.create_oval(x1, y1, x1 + 22, y1 + 22, fill=color, outline="", tags=tag),
+            self.cv.create_oval(x2 - 22, y1, x2, y1 + 22, fill=color, outline="", tags=tag),
+            self.cv.create_oval(x1, y2 - 22, x1 + 22, y2, fill=color, outline="", tags=tag),
+            self.cv.create_oval(x2 - 22, y2 - 22, x2, y2, fill=color, outline="", tags=tag),
+        ]
+        pos = 30 if on else 4
+        knob = self.cv.create_oval(x + pos, y + 6, x + pos + 18, y + 24,
+                                   fill="#ffffff", outline=EDGE_CONTROL, tags=tag)
+        handler = self._on_toggle if name == "autostart" else self._on_egg_toggle
+        self._switches[name] = {"ids": ids, "knob": knob, "x": x, "y": y,
+                                "pos": pos, "color": color, "on": on, "anim": None,
+                                "cmd": handler}
+        self.cv.tag_bind(tag, "<Button-1>", handler)
+        self.cv.tag_bind(tag, "<Enter>", lambda e: self.cv.configure(cursor="hand2"))
+        self.cv.tag_bind(tag, "<Leave>", lambda e: self.cv.configure(cursor=""))
+
+    def _set_switch(self, name, on):
+        """开关缓动：滑块位移 + 轨道变色，约 120ms。"""
+        sw = self._switches[name]
+        if sw["on"] == on:
+            return
+        sw["on"] = on
+        if sw["anim"]:
+            for aid in sw["anim"]:
+                try:
+                    self.root.after_cancel(aid)
+                except Exception:
+                    pass
+        x, y = sw["x"], sw["y"]
+        p0, p1 = sw["pos"], (30 if on else 4)
+        c0, c1 = sw["color"], (BLUE if on else SWITCH_OFF)
+        knob, ids = sw["knob"], sw["ids"]
+        if not self._anim:
+            self.cv.coords(knob, x + p1, y + 6, x + p1 + 18, y + 24)
+            for iid in ids:
+                self.cv.itemconfig(iid, fill=c1)
+            sw["pos"], sw["color"] = p1, c1
+            sw["anim"] = None
+            return
+
+        def frame(i):
+            t = i / 5.0
+            px = p0 + (p1 - p0) * t
+            self.cv.coords(knob, x + px, y + 6, x + px + 18, y + 24)
+            col = _lerp_color(c0, c1, t)
+            for iid in ids:
+                self.cv.itemconfig(iid, fill=col)
+            if i < 5:
+                sw["anim"] = self.root.after(24, frame, i + 1)
+            else:
+                sw["anim"] = None
+
+        frame(1)
+        sw["pos"], sw["color"] = p1, c1
+
+    def _glass_button(self, x, y, w, h, text, command, primary=False,
+                      font=(FONT_NAME, 11)):
+        """玻璃按钮：预渲染 常态/悬停/按下 三态，悬停约 66ms 交叉淡化。"""
+        if primary:
+            states = [((13, 71, 161), 0.92), ((10, 60, 143), 0.93), ((8, 50, 122), 0.94)]
+            fill = "#ffffff"
         else:
-            # 白色对勾
-            c.create_line(14.5, 20.5, 18.5, 24.5, 25.5, 15.5,
-                          fill="#ffffff", width=3,
-                          joinstyle="round", capstyle="round", smooth=True)
+            states = [((255, 255, 255), 0.62), ((255, 255, 255), 0.78), ((255, 255, 255), 0.86)]
+            fill = MUTED
+        imgs = [_glass_card(self._bg_blur, x, y, w, h, r=RADIUS_BTN, tint=t, frost=f) for t, f in states]
+        photos = [ImageTk.PhotoImage(i) for i in imgs]
+        self._ui_imgs.extend(photos)
+        tag = "btn_%d_%d" % (x, y)
+        cid = self.cv.create_image(x - GLASS_PAD, y - GLASS_PAD, image=photos[0], anchor="nw", tags=tag)
+        self.cv.create_text(x + w / 2, y + h / 2, text=text, font=font, fill=fill,
+                            anchor="center", tags=tag)
+        self._buttons[tag] = {"imgs": imgs, "cur": imgs[0], "cid": cid, "state": 0,
+                              "anim": None, "cmd": command}
 
-    def _draw_switch(self, canvas, on):
-        canvas.delete("all")
-        track = "#2196F3" if on else "#D5DCE8"
-        _round_rect(canvas, 1, 4, 51, 26, 11, track)
-        knob = 39 if on else 13
-        canvas.create_oval(knob - 9, 6, knob + 9, 24, fill="#ffffff", outline="")
+        def press(_e=None):
+            self._btn_face(tag, 2)
+            command()
 
-    def _draw_toggle(self, on):
-        self._draw_switch(self.toggle, on)
+        self.cv.tag_bind(tag, "<Enter>", lambda e: self._btn_face(tag, 1))
+        self.cv.tag_bind(tag, "<Leave>", lambda e: self._btn_face(tag, 0))
+        self.cv.tag_bind(tag, "<Button-1>", press)
+        self.cv.tag_bind(tag, "<Enter>", lambda e: (self._btn_face(tag, 1),
+                                                    self.cv.configure(cursor="hand2")))
+        self.cv.tag_bind(tag, "<Leave>", lambda e: (self._btn_face(tag, 0),
+                                                    self.cv.configure(cursor="")))
 
-    def _on_toggle(self, _event=None):
-        val = not self.autostart_var.get()
-        self.autostart_var.set(val)
-        self._draw_toggle(val)
-        self.set_autostart(val)
+    def _btn_face(self, tag, state):
+        info = self._buttons[tag]
+        if info["anim"]:
+            for aid in info["anim"]:
+                try:
+                    self.root.after_cancel(aid)
+                except Exception:
+                    pass
+        tgt = info["imgs"][state]
+        cur = info["cur"]
+        if cur is tgt:
+            return
+        info["cur"] = tgt
+        cid = info["cid"]
+        if not self._anim:
+            ph = ImageTk.PhotoImage(tgt)
+            self._ui_imgs.append(ph)
+            self.cv.itemconfig(cid, image=ph)
+            return
+
+        def step(t, cur=cur):
+            ph = ImageTk.PhotoImage(Image.blend(cur, tgt, t))
+            self._ui_imgs.append(ph)
+            self.cv.itemconfig(cid, image=ph)
+
+        info["anim"] = [self.root.after(i * 22, step, i / 3.0) for i in range(1, 4)]
 
     def _egg_desc_text(self):
         if not self.egg_var.get():
             return "关闭 · 不干预屏幕点击"
         return "已抢到 %d 个 · 自动避开紫色炸弹" % self.egg_hits
 
+    def _on_toggle(self, _event=None):
+        val = not self.autostart_var.get()
+        self.autostart_var.set(val)
+        self._set_switch("autostart", val)
+        self.set_autostart(val)
+
     def _on_egg_toggle(self, _event=None):
         val = not self.egg_var.get()
         self.egg_var.set(val)
-        self._draw_switch(self.egg_toggle, val)
+        self._set_switch("egg", val)
         self.config["egg_catch"] = val
         save_config(self.config)
         self.egg_hits = 0
@@ -1503,19 +1771,19 @@ class ReminderApp:
         # 红色横幅
         banner = tk.Frame(body, bg="#E53935", height=56)
         banner.pack(fill=tk.X)
-        tk.Label(banner, text="⚠  做 题 提 醒  ⚠", font=("Microsoft YaHei", 18, "bold"),
+        tk.Label(banner, text="⚠  做 题 提 醒  ⚠", font=(FONT_NAME, 18, "bold"),
                  fg="#FFFFFF", bg="#E53935").pack(expand=True)
 
         content = tk.Frame(body, bg="#FFFFFF")
         content.pack(fill=tk.BOTH, expand=True, pady=14)
 
-        tk.Label(content, text="该做题啦！", font=("Microsoft YaHei", 34, "bold"),
+        tk.Label(content, text="该做题啦！", font=(FONT_NAME, 34, "bold"),
                  fg="#E53935", bg="#FFFFFF").pack()
         tk.Label(content, text="检测到老师发布的新题目，请立即作答",
-                 font=("Microsoft YaHei", 12), fg=MUTED, bg="#FFFFFF").pack(pady=(6, 0))
+                 font=(FONT_NAME, 12), fg=MUTED, bg="#FFFFFF").pack(pady=(6, 0))
 
         btn = tk.Button(
-            content, text="知 道 了", font=("Microsoft YaHei", 13, "bold"),
+            content, text="知 道 了", font=(FONT_NAME, 13, "bold"),
             bg="#c62828", fg="#ffffff", activebackground="#d32f2f", activeforeground="#ffffff",
             relief=tk.FLAT, bd=0, width=18, height=2, cursor="hand2",
             command=lambda: self.close_popup(popup),
@@ -1567,7 +1835,7 @@ class ReminderApp:
             dot.create_arc(5, 5, 17, 17, start=30, extent=300, style=tk.ARC, outline="#263238", width=2)
             dot.create_line(11, 11, 11, 5, fill="#263238", width=2)
             self.countdown_label = tk.Label(
-                bar, text="", font=("Microsoft YaHei", 13, "bold"),
+                bar, text="", font=(FONT_NAME, 13, "bold"),
                 fg="#FFFFFF", bg="#263238", justify=tk.LEFT,
             )
             self.countdown_label.pack(side=tk.LEFT, padx=(6, 12), pady=16)
@@ -1796,9 +2064,9 @@ class ReminderApp:
         win.transient(self.root)
         win.protocol("WM_DELETE_WINDOW", lambda: self._close_settings(win))
 
-        tk.Label(win, text="设置", font=("Microsoft YaHei", 16, "bold"),
+        tk.Label(win, text="设置", font=(FONT_NAME, 16, "bold"),
                  fg=TEXT, bg="#F7FBFF").place(x=24, y=20)
-        tk.Label(win, text="调整提醒方式与检测节奏", font=("Microsoft YaHei", 9),
+        tk.Label(win, text="调整提醒方式与检测节奏", font=(FONT_NAME, 9),
                  fg=MUTED, bg="#F7FBFF").place(x=24, y=48)
         sep = tk.Frame(win, bg=LINE, height=1)
         sep.place(x=24, y=74, width=352)
@@ -1807,13 +2075,13 @@ class ReminderApp:
         c1 = tk.Canvas(win, width=352, height=124, highlightthickness=0, bd=0, bg="#F7FBFF")
         c1.place(x=24, y=90)
         _round_rect(c1, 0, 0, 352, 124, 10, CARD)
-        tk.Label(win, text="提醒声音", font=("Microsoft YaHei", 11, "bold"),
+        tk.Label(win, text="提醒声音", font=(FONT_NAME, 11, "bold"),
                  fg=TEXT, bg=CARD).place(x=40, y=102)
         sound_var = tk.StringVar(value=self.config.get("sound", "chime"))
         sounds = [("off", "关闭（静音）"), ("system", "系统提示音"), ("chime", "叮咚双音")]
         for i, (val, label) in enumerate(sounds):
             tk.Radiobutton(win, text=label, variable=sound_var, value=val,
-                           font=("Microsoft YaHei", 10), fg=TEXT, bg=CARD,
+                           font=(FONT_NAME, 10), fg=TEXT, bg=CARD,
                            activebackground=CARD, selectcolor="#E8F4FE",
                            highlightthickness=0).place(x=56, y=128 + i * 26)
 
@@ -1821,66 +2089,66 @@ class ReminderApp:
         c2 = tk.Canvas(win, width=352, height=116, highlightthickness=0, bd=0, bg="#F7FBFF")
         c2.place(x=24, y=226)
         _round_rect(c2, 0, 0, 352, 116, 10, CARD)
-        tk.Label(win, text="检测间隔（秒）", font=("Microsoft YaHei", 10, "bold"),
+        tk.Label(win, text="检测间隔（秒）", font=(FONT_NAME, 10, "bold"),
                  fg=TEXT, bg=CARD).place(x=40, y=238)
         check_var = tk.StringVar(value=str(self.config.get("check_interval", 1.5)))
         tk.Spinbox(win, from_=0.5, to=30.0, increment=0.5, textvariable=check_var,
-                   width=8, font=("Microsoft YaHei", 10),
+                   width=8, font=(FONT_NAME, 10),
                    relief=tk.FLAT, highlightbackground=LINE, highlightthickness=1).place(x=270, y=234)
-        tk.Label(win, text="屏幕检测频率，越小反应越快", font=("Microsoft YaHei", 9),
+        tk.Label(win, text="屏幕检测频率，越小反应越快", font=(FONT_NAME, 9),
                  fg=MUTED, bg=CARD).place(x=40, y=262)
 
-        tk.Label(win, text="重复提醒间隔（分钟）", font=("Microsoft YaHei", 10, "bold"),
+        tk.Label(win, text="重复提醒间隔（分钟）", font=(FONT_NAME, 10, "bold"),
                  fg=TEXT, bg=CARD).place(x=40, y=292)
         repeat_var = tk.StringVar(value=str(self.config.get("repeat_interval", 3)))
         tk.Spinbox(win, from_=0, to=60, increment=1, textvariable=repeat_var,
-                   width=8, font=("Microsoft YaHei", 10),
+                   width=8, font=(FONT_NAME, 10),
                    relief=tk.FLAT, highlightbackground=LINE, highlightthickness=1).place(x=270, y=288)
         tk.Label(win, text="题目未做时每隔多久再提醒一次，0 为不重复",
-                 font=("Microsoft YaHei", 9), fg=MUTED, bg=CARD).place(x=40, y=316)
+                 font=(FONT_NAME, 9), fg=MUTED, bg=CARD).place(x=40, y=316)
 
         # 超时自动答题设置
         c3 = tk.Canvas(win, width=352, height=110, highlightthickness=0, bd=0, bg="#F7FBFF")
         c3.place(x=24, y=350)
         _round_rect(c3, 0, 0, 352, 110, 10, WARN_TINT)
-        tk.Label(win, text="超时自动答题", font=("Microsoft YaHei", 11, "bold"),
+        tk.Label(win, text="超时自动答题", font=(FONT_NAME, 11, "bold"),
                  fg=WARN_TEXT, bg=WARN_TINT).place(x=40, y=362)
-        tk.Label(win, text="超时未作答时自动选择固定选项并提交", font=("Microsoft YaHei", 9),
+        tk.Label(win, text="超时未作答时自动选择固定选项并提交", font=(FONT_NAME, 9),
                  fg=MUTED, bg=WARN_TINT).place(x=40, y=384)
         answer_var = tk.StringVar(value=str(self.config.get("auto_answer", "off")))
         for i, (val, label) in enumerate([("off", "关闭"), ("A", "选 A"), ("B", "选 B"),
                                           ("C", "选 C"), ("D", "选 D")]):
             tk.Radiobutton(win, text=label, variable=answer_var, value=val,
-                           font=("Microsoft YaHei", 9), fg=TEXT, bg=WARN_TINT,
+                           font=(FONT_NAME, 9), fg=TEXT, bg=WARN_TINT,
                            activebackground=WARN_TINT, selectcolor=WARN_ACCENT,
                            highlightthickness=0).place(x=30 + i * 65, y=408)
         delay_var = tk.StringVar(value=str(self.config.get("auto_delay", 10)))
-        tk.Label(win, text="等待(秒)", font=("Microsoft YaHei", 9),
+        tk.Label(win, text="等待(秒)", font=(FONT_NAME, 9),
                  fg=TEXT, bg=WARN_TINT).place(x=40, y=434)
         tk.Spinbox(win, from_=2, to=120, increment=1, textvariable=delay_var,
-                   width=7, font=("Microsoft YaHei", 9),
+                   width=7, font=(FONT_NAME, 9),
                    relief=tk.FLAT, highlightbackground=LINE, highlightthickness=1).place(x=105, y=430)
 
         # 抢彩蛋设置
         c4 = tk.Canvas(win, width=352, height=118, highlightthickness=0, bd=0, bg="#F7FBFF")
         c4.place(x=24, y=470)
         _round_rect(c4, 0, 0, 352, 118, 10, OK_TINT)
-        tk.Label(win, text="自动抢彩蛋", font=("Microsoft YaHei", 11, "bold"),
+        tk.Label(win, text="自动抢彩蛋", font=(FONT_NAME, 11, "bold"),
                  fg=OK_TEXT, bg=OK_TINT).place(x=40, y=482)
         tk.Label(win, text="仅点好蛋，自动避开紫色炸弹；开关在主界面",
-                 font=("Microsoft YaHei", 9), fg=MUTED, bg=OK_TINT).place(x=40, y=504)
+                 font=(FONT_NAME, 9), fg=MUTED, bg=OK_TINT).place(x=40, y=504)
         egg_interval_var = tk.StringVar(value=str(self.config.get("egg_interval", 0.15)))
-        tk.Label(win, text="点击间隔（秒）", font=("Microsoft YaHei", 9),
+        tk.Label(win, text="点击间隔（秒）", font=(FONT_NAME, 9),
                  fg=TEXT, bg=OK_TINT).place(x=40, y=528)
         tk.Spinbox(win, from_=0.05, to=1.00, increment=0.05, textvariable=egg_interval_var,
-                   width=7, font=("Microsoft YaHei", 9),
+                   width=7, font=(FONT_NAME, 9),
                    relief=tk.FLAT, highlightbackground=LINE, highlightthickness=1).place(x=140, y=524)
         egg_prio_var = tk.StringVar(value=str(self.config.get("egg_priority", "score")))
-        tk.Label(win, text="优先顺序", font=("Microsoft YaHei", 9),
+        tk.Label(win, text="优先顺序", font=(FONT_NAME, 9),
                  fg=TEXT, bg=OK_TINT).place(x=40, y=556)
         for i, (val, label) in enumerate([("score", "识别最准"), ("near", "就近连点")]):
             tk.Radiobutton(win, text=label, variable=egg_prio_var, value=val,
-                           font=("Microsoft YaHei", 9), fg=TEXT, bg=OK_TINT,
+                           font=(FONT_NAME, 9), fg=TEXT, bg=OK_TINT,
                            activebackground=OK_TINT, selectcolor=OK_ACCENT,
                            highlightthickness=0).place(x=140 + i * 100, y=552)
 
@@ -1944,10 +2212,10 @@ class ReminderApp:
                 pass
             self._close_settings(win)
 
-        tk.Button(win, text="试听", command=try_sound, font=("Microsoft YaHei", 10),
+        tk.Button(win, text="试听", command=try_sound, font=(FONT_NAME, 10),
                   bg=CARD, fg=MUTED, relief=tk.FLAT, bd=0, cursor="hand2",
                   highlightbackground=LINE, highlightthickness=1).place(x=24, y=600, width=90, height=34)
-        tk.Button(win, text="保存", command=do_save, font=("Microsoft YaHei", 11, "bold"),
+        tk.Button(win, text="保存", command=do_save, font=(FONT_NAME, 11, "bold"),
                   bg=BLUE_DARK, fg="#ffffff", activebackground=BLUE_DEEP, activeforeground="#ffffff",
                   relief=tk.FLAT, bd=0, cursor="hand2").place(x=286, y=600, width=90, height=34)
 
