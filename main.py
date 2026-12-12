@@ -69,7 +69,7 @@ WS_EX_TRANSPARENT = 0x20
 SW_RESTORE = 9
 
 APP_NAME = "网课做题提醒"
-VERSION = "3.8"
+VERSION = "3.8.1"
 
 # 单实例检测：用命名 Mutex 保证同一会话只运行一个实例
 _SINGLE_INSTANCE_HANDLE = None
@@ -1809,6 +1809,47 @@ class ReminderApp:
         self.config["middle_click"] = val
         save_config(self.config)
 
+    def _middle_click_tick(self, mid, now_t, img_size):
+        """动画自动点击状态机，每轮检测调用一次。
+
+        mid 为 detect_middle_click 结果（None 或 (x, y, kind)）。
+        - 西瓜：90 秒内同位置（±80px）只点一次；
+        - 猴子接红包：共 3 次，首点后隔 3 秒补点两次；场景消失超过 6 秒取消
+          剩余补点，避免在已切换的页面上盲点。
+        """
+        self.middle_hist = [r for r in getattr(self, "middle_hist", [])
+                            if now_t - r[2] < 90]
+        pending = getattr(self, "monkey_pending", 0)
+        if mid:
+            self.monkey_last_seen = now_t
+        if mid and mid[2] == "monkey" and pending > 0:
+            # 猴子连点进行中：到点就补点（不查 middle_hist，属于同一轮）
+            if now_t >= getattr(self, "monkey_next_t", 0):
+                focus_class_window()
+                lx, ly = phys_to_logical(mid[0], mid[1], img_size)
+                if click_at(lx, ly):
+                    pending -= 1
+                    self.monkey_pending = pending
+                    self.monkey_next_t = now_t + 3
+                    self.msg_queue.put(
+                        ("status", "状态：猴子红包点击 %d/3" % (3 - pending)))
+        elif mid:
+            fresh = all(abs(mid[0] - rx) > 80 or abs(mid[1] - ry) > 80
+                        for rx, ry, _t in self.middle_hist)
+            if fresh:
+                focus_class_window()
+                lx, ly = phys_to_logical(mid[0], mid[1], img_size)
+                if click_at(lx, ly):
+                    self.middle_hist.append((mid[0], mid[1], now_t))
+                    if mid[2] == "monkey":
+                        self.monkey_pending = 2
+                        self.monkey_next_t = now_t + 3
+                        self.msg_queue.put(("status", "状态：猴子红包点击 1/3"))
+                    else:
+                        self.msg_queue.put(("status", "状态：已自动点击动画（西瓜·中间）"))
+        elif pending > 0 and now_t - getattr(self, "monkey_last_seen", 0) > 6:
+            self.monkey_pending = 0
+
     def _on_egg_toggle(self, _event=None):
         val = not self.egg_var.get()
         self.egg_var.set(val)
@@ -2107,19 +2148,7 @@ class ReminderApp:
                     mid = detect_middle_click(arr)
                 except Exception:
                     mid = None
-                now_t = time.time()
-                # 90 秒内同位置（±80px）只点一次：动画会停留数秒，避免反复点击
-                self.middle_hist = [r for r in getattr(self, "middle_hist", [])
-                                    if now_t - r[2] < 90]
-                if mid and all(abs(mid[0] - rx) > 80 or abs(mid[1] - ry) > 80
-                               for rx, ry, _t in self.middle_hist):
-                    focus_class_window()
-                    lx, ly = phys_to_logical(mid[0], mid[1], img_size)
-                    if click_at(lx, ly):
-                        self.middle_hist.append((mid[0], mid[1], now_t))
-                        self.msg_queue.put(
-                            ("status", "状态：已自动点击动画（%s）"
-                             % ("西瓜·中间" if mid[2] == "melon" else "猴子")))
+                self._middle_click_tick(mid, time.time(), img_size)
 
             now = time.time()
             choice = str(self.config.get("auto_answer", "off") or "off")
@@ -2187,6 +2216,9 @@ class ReminderApp:
                 except Exception:
                     egg_wait = 0.15
                 wait_sec = min(wait_sec, egg_wait)
+            if getattr(self, "monkey_pending", 0) > 0:
+                # 猴子红包补点等待中：缩短循环间隔，保证 3 秒节奏
+                wait_sec = min(wait_sec, 0.4)
             self.stop_event.wait(wait_sec)
 
     def open_settings(self):
