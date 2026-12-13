@@ -69,7 +69,7 @@ WS_EX_TRANSPARENT = 0x20
 SW_RESTORE = 9
 
 APP_NAME = "网课做题提醒"
-VERSION = "3.8.1"
+VERSION = "3.9"
 
 # 单实例检测：用命名 Mutex 保证同一会话只运行一个实例
 _SINGLE_INSTANCE_HANDLE = None
@@ -1297,6 +1297,7 @@ CARD = "#FFFFFF"         # 卡片底色
 TEXT = "#263238"         # 主文字（白底 13.3:1）
 MUTED = "#5A6B7A"        # 次要文字（白底 5.5:1，过 WCAG AA 4.5:1）
 LINE = "#E4EFF8"         # 分隔线 / 描边
+LINE_STRONG = "#C9DCEE"   # 弹窗分隔线（白底上需比 LINE 更明确）
 WARN_TINT = "#FFF8F0"   # 设置页警示卡浅底
 WARN_TEXT = "#C62828"   # 警示卡标题红
 WARN_ACCENT = "#FFE0B2" # 警示卡单选钮选中色
@@ -1317,6 +1318,17 @@ GAP_BLOCK = 16           # 块外间距（卡片之间）
 EDGE_CONTROL = "#6E8090"  # 交互控件边界色（对浅底 ≥3:1，WCAG 1.4.11）
 SWITCH_OFF = "#C3D2E2"   # 开关关闭态轨道（白卡上边界可辨）
 FOCUS_RING = "#1565C0"   # 焦点环（白底 5.7:1 / 浅蓝底 5.2:1）
+
+# 提醒弹窗专用令牌：红色按"描边/标题/按钮/按下"四个角色分层，
+# 原实现同一屏里混了 #E53935 / #c62828 / #d32f2f 三个红，层级不清。
+POPUP_RING = "#E53935"      # 呼吸描边红（醒目，不承载文字）
+POPUP_RING_ALT = "#FFC44D"  # 呼吸描边闪烁态（琥珀，弱于正红，长时间不刺眼）
+DANGER_TEXT = "#D32F2F"     # 弹窗标题红（白底 4.9:1，过 WCAG AA）
+DANGER_BTN = "#C62828"      # 弹窗主按钮底（白字 6.0:1）
+DANGER_BTN_HOVER = "#D32F2F"
+DANGER_BTN_PRESS = "#A71E1E"
+POPUP_R = 14                # 弹窗圆角
+POPUP_BORDER = 2            # 呼吸描边宽度
 
 
 def _sys_anim_enabled():
@@ -1426,6 +1438,172 @@ def _round_rect(canvas, x1, y1, x2, y2, r, fill, outline=""):
     canvas.create_oval(x2 - 2 * r, y1, x2, y1 + 2 * r, fill=fill, outline=outline)
     canvas.create_oval(x1, y2 - 2 * r, x1 + 2 * r, y2, fill=fill, outline=outline)
     canvas.create_oval(x2 - 2 * r, y2 - 2 * r, x2, y2, fill=fill, outline=outline)
+
+
+# ---------------- 提醒弹窗渲染管线 ----------------
+
+def _popup_dpi_scale(widget):
+    """系统 DPI 缩放比（96 DPI = 1.0）。几何尺寸随屏幕密度放大，
+    字号用点数交给 Tk 自己缩放，两者比例始终一致，不会出现字挤或字溢。"""
+    try:
+        s = float(widget.tk.call("tk", "scaling"))
+    except Exception:
+        s = 1.333
+    return max(0.85, min(1.75, s / 1.333))
+
+
+def _measure_popup_frame(popup):
+    """量出 Windows 窗口装饰（标题栏 + 边框）占用的额外尺寸与客户区偏移。
+
+    Tk on Windows 的 wm geometry 宽高含装饰，直接设 WxH 会让客户区短一截，
+    Canvas 底部就露出生后的窗口内容。先量一次差值，后面按差值补偿。
+    """
+    try:
+        hwnd = int(popup.winfo_id())
+        parent = ctypes.windll.user32.GetParent(hwnd)
+        if parent:
+            hwnd = parent
+        u = ctypes.windll.user32
+        ext = wintypes.RECT()
+        u.GetWindowRect(hwnd, ctypes.byref(ext))
+        cl = wintypes.RECT()
+        u.GetClientRect(hwnd, ctypes.byref(cl))
+        pt = wintypes.POINT(0, 0)
+        u.ClientToScreen(hwnd, ctypes.byref(pt))
+        dw = (ext.right - ext.left) - (cl.right - cl.left)
+        dh = (ext.bottom - ext.top) - (cl.bottom - cl.top)
+        return dw, dh, pt.x - ext.left, pt.y - ext.top
+    except Exception:
+        return 0, 0, 0, 0
+
+
+def _popup_fit_scale(sw, scale):
+    """按屏幕可用宽度收敛缩放比。
+
+    小笔记本、竖屏显示器或分屏时，弹窗按比例缩小而不是溢出屏幕外。
+    """
+    max_w = max(220, sw - 64)
+    s = min(scale, max_w / 424.0)
+    return max(0.75, min(1.75, s))
+
+
+def _fit_popup(popup, W, H, x, y):
+    """把弹窗客户区放到 W×H、屏幕逻辑坐标 (x, y)。
+
+    Tk on Windows 的 geometry 宽高就是客户区尺寸；但 +x/+y 指的是窗口外部原点，
+    而 Win11 的 DWM 阴影会让客户区原点右移/下移一点，这里只补偿位置偏移，
+    尺寸不补偿（补了会把画布挤小，Canvas 反而画不满）。
+
+    返回 (宽, 高, 外部x, 外部y)，供滑入动画复用同一组尺寸，
+    只改 x 就能平移，不会让窗口在动画中忽大忽小。
+    """
+    try:
+        popup.geometry("%dx%d+%d+%d" % (W, H, 0, 0))
+        popup.update_idletasks()
+        popup.update()
+        _dw, _dh, ox, oy = _measure_popup_frame(popup)
+        ext_x, ext_y = int(x - ox), int(y - oy)
+        popup.geometry("%dx%d+%d+%d" % (W, H, ext_x, ext_y))
+        # 窗口管理器重定位是异步的：按实测差值迭代收敛，确保客户区落在目标坐标
+        for _ in range(3):
+            popup.update_idletasks()
+            popup.update()
+            time.sleep(0.02)
+            dx = int(x - popup.winfo_rootx())
+            dy = int(y - popup.winfo_rooty())
+            if dx == 0 and dy == 0:
+                break
+            ext_x += dx
+            ext_y += dy
+            popup.geometry("%dx%d+%d+%d" % (W, H, ext_x, ext_y))
+        return W, H, ext_x, ext_y
+    except Exception:
+        popup.geometry("%dx%d+%d+%d" % (W, H, x, y))
+        return W, H, x, y
+
+
+
+
+
+def _render_popup_icon(px):
+    """提醒图标：红色圆底 + 白色感叹号。
+
+    原实现用 Unicode "⚠"，Windows 会把它渲染成彩色 emoji，跟红色主题不搭，
+    且不同系统/字体下形态不一致，改为自绘。
+    """
+    img = Image.new("RGBA", (px, px), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.ellipse([0, 0, px - 1, px - 1], fill=_hex_rgb(POPUP_RING) + (255,))
+    cx = px / 2.0
+    bar_w = max(2.0, px * 0.11)
+    d.rounded_rectangle([cx - bar_w / 2, px * 0.25, cx + bar_w / 2, px * 0.56],
+                        radius=bar_w / 2, fill=(255, 255, 255, 255))
+    dot_r = max(1.8, px * 0.075)
+    d.ellipse([cx - dot_r, px * 0.67 - dot_r, cx + dot_r, px * 0.67 + dot_r],
+              fill=(255, 255, 255, 255))
+    return img
+
+
+def _render_popup_bg(w, h, r=POPUP_R, icon_px=0, icon_x=0, icon_y=0,
+                     ring_color=POPUP_RING, ring_w=POPUP_BORDER):
+    """弹窗底图：白色圆角卡 + 顶部浅红晕 + 多层模拟软阴影 + 图标 + 呼吸描边环。
+
+    阴影用多层外扩浅色描边模拟——Tk 的 PhotoImage 不支持 alpha 通道，
+    直接叠带透明度的图会露底色。
+    描边环也在 PIL 里画：用 Tk 的 create_arc 拼圆角描边会在四角留缺口。
+    """
+    img = Image.new("RGB", (w, h), (247, 251, 255))
+    d = ImageDraw.Draw(img)
+    for exp, col in ((9, (226, 234, 243)), (6, (234, 240, 247)), (3, (241, 246, 251))):
+        d.rounded_rectangle([-exp, -exp, w - 1 + exp, h - 1 + exp],
+                            radius=r + exp, outline=col, width=2)
+    d.rounded_rectangle([1, 1, w - 2, h - 2], radius=r, fill=(255, 255, 255))
+
+    # 顶部浅红晕：一点警示氛围，不整片通红
+    glow = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(glow).ellipse([-w * 0.28, -h * 0.80, w * 0.94, h * 0.30], fill=130)
+    glow = glow.filter(ImageFilter.GaussianBlur(max(8, int(h * 0.18))))
+    body = Image.composite(Image.new("RGB", (w, h), (255, 245, 244)), img, glow)
+
+    # 图标直接画进底图，边缘抗锯齿更干净
+    if icon_px > 0:
+        icon = _render_popup_icon(icon_px)
+        body.paste(icon, (int(icon_x), int(icon_y)), icon)
+
+    mask = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([1, 1, w - 2, h - 2], radius=r, fill=255)
+    out = Image.composite(body, img, mask)
+
+    # 呼吸描边环（贴卡片内缘，不越出图片边界）
+    if ring_color:
+        ImageDraw.Draw(out).rounded_rectangle(
+            [1, 1, w - 2, h - 2], radius=r, outline=_hex_rgb(ring_color), width=ring_w)
+    return out
+
+
+def _render_popup_button(w, h, r, fill, focus=False):
+    """弹窗主按钮：圆角实心红 + 顶部微高光。
+
+    focus=True 时在四周留 3px 画焦点环。四态统一按 pad 外扩，
+    切换时按钮本体不会跳动。
+    """
+    pad = 4
+    img = Image.new("RGB", (w + pad * 2, h + pad * 2), (255, 255, 255))
+    d = ImageDraw.Draw(img)
+    if focus:
+        d.rounded_rectangle([0, 0, w + pad * 2 - 1, h + pad * 2 - 1],
+                            radius=r + pad, outline=_hex_rgb(FOCUS_RING), width=2)
+    d.rounded_rectangle([pad, pad, pad + w - 1, pad + h - 1], radius=r,
+                         fill=_hex_rgb(fill))
+    hl = Image.new("L", (w, h), 0)
+    ImageDraw.Draw(hl).rounded_rectangle([1, 1, w - 2, int(h * 0.55)],
+                                         radius=r, fill=24)
+    hi = Image.composite(Image.new("RGB", (w, h), (255, 255, 255)),
+                         img.crop((pad, pad, pad + w, pad + h)), hl)
+    img.paste(hi, (pad, pad))
+    return img
+
+
 
 
 def make_icon_image():
@@ -1926,53 +2104,170 @@ class ReminderApp:
         popup.resizable(False, False)
         popup.attributes("-topmost", True)
 
-        # 醒目闪烁外框
-        shell = tk.Frame(popup, bg="#E53935", padx=7, pady=7)
-        shell.pack(fill=tk.BOTH, expand=True)
-        body = tk.Frame(shell, bg="#FFFFFF")
-        body.pack(fill=tk.BOTH, expand=True)
+        # 尺寸随屏幕密度缩放；屏幕放不下时自动收小（分屏 / 小笔记本）
+        scale = _popup_dpi_scale(popup)
+        sw = popup.winfo_screenwidth()
+        sh = popup.winfo_screenheight()
+        scale = _popup_fit_scale(sw, scale)
+        S = scale
+        W = int(424 * S)
+        H = int(200 * S)
 
-        width, height = 520, 300
-        x = (popup.winfo_screenwidth() // 2) - (width // 2)
-        y = (popup.winfo_screenheight() // 2) - (height // 2) - 80
-        popup.geometry(f"{width}x{height}+{x}+{y}")
+        # 停靠右上角。原实现居中且 520x300，正好压在网课正中的题目和选项上；
+        # 挪到角落后遮挡面积减少约一半，且不挡住需要作答的区域。
+        x = max(8, sw - W - 28)
+        y = 28
+        if y + H > sh - 56:
+            y = max(8, sh - H - 56)
 
-        # 红色横幅
-        banner = tk.Frame(body, bg="#E53935", height=56)
-        banner.pack(fill=tk.X)
-        tk.Label(banner, text="⚠  做 题 提 醒  ⚠", font=(FONT_NAME, 18, "bold"),
-                 fg="#FFFFFF", bg="#E53935").pack(expand=True)
+        # 补偿 Windows 窗口装饰，保证客户区正好 W×H
+        EXT_W, EXT_H, EXT_X, EXT_Y = _fit_popup(popup, W, H, x, y)
 
-        content = tk.Frame(body, bg="#FFFFFF")
-        content.pack(fill=tk.BOTH, expand=True, pady=14)
+        cv = tk.Canvas(popup, width=W, height=H, highlightthickness=0, bd=0, bg=BG)
+        cv.pack(fill=tk.BOTH, expand=True)
+        photos = []
 
-        tk.Label(content, text="该做题啦！", font=(FONT_NAME, 34, "bold"),
-                 fg="#E53935", bg="#FFFFFF").pack()
-        tk.Label(content, text="检测到老师发布的新题目，请立即作答",
-                 font=(FONT_NAME, 12), fg=MUTED, bg="#FFFFFF").pack(pady=(6, 0))
+        # ---- 底图：白圆角卡 + 顶部浅红晕 + 软阴影 + 图标 ----
+        # 呼吸描边环直接画进底图：Tk 的 create_arc 拼圆角描边会在四角留缺口。
+        # 红/琥珀两版预生成，运行时换图即可闪烁。
+        icon_px = int(44 * S)
+        bg_items = {}
+        for key, ring_col in (("r", POPUP_RING), ("a", POPUP_RING_ALT)):
+            pil = _render_popup_bg(W, H, int(POPUP_R * S), icon_px,
+                                   int(32 * S), int(34 * S), ring_col)
+            ph = ImageTk.PhotoImage(pil)
+            photos.append(ph)
+            bg_items[key] = ph
+        bg_item = cv.create_image(0, 0, image=bg_items["r"], anchor="nw")
 
-        btn = tk.Button(
-            content, text="知 道 了", font=(FONT_NAME, 13, "bold"),
-            bg="#c62828", fg="#ffffff", activebackground="#d32f2f", activeforeground="#ffffff",
-            relief=tk.FLAT, bd=0, width=18, height=2, cursor="hand2",
-            command=lambda: self.close_popup(popup),
-        )
-        btn.pack(pady=(18, 0))
+        # ---- 文字层级：标签 / 主标题 / 说明，三级递进 ----
+        tx = int(92 * S)
+        cv.create_text(tx, int(20 * S), anchor="nw", text="做题提醒",
+                       font=(FONT_NAME, 10, "bold"), fill=DANGER_TEXT)
+        cv.create_text(tx, int(40 * S), anchor="nw", text="该做题啦！",
+                       font=(FONT_NAME, 24, "bold"), fill=DANGER_TEXT)
+        cv.create_text(tx, int(82 * S), anchor="nw",
+                       text="检测到老师发布的新题目，请立即作答",
+                       font=(FONT_NAME, 11), fill=MUTED)
+
+        cv.create_line(int(32 * S), int(118 * S), W - int(32 * S), int(118 * S),
+                       fill=LINE_STRONG, width=1)
+
+        # ---- 主按钮：右对齐（信息型弹窗惯例），四态（常态/悬停/按下/键盘焦点）----
+        bw, bh = int(112 * S), int(40 * S)
+        bx, by = W - int(32 * S) - bw, int(136 * S)
+        faces = {
+            "n": _render_popup_button(bw, bh, int(RADIUS_BTN * S), DANGER_BTN),
+            "h": _render_popup_button(bw, bh, int(RADIUS_BTN * S), DANGER_BTN_HOVER),
+            "p": _render_popup_button(bw, bh, int(RADIUS_BTN * S), DANGER_BTN_PRESS),
+            "f": _render_popup_button(bw, bh, int(RADIUS_BTN * S),
+                                      DANGER_BTN_HOVER, focus=True),
+        }
+        btn_photos = {}
+        for key, val in faces.items():
+            btn_photos[key] = ImageTk.PhotoImage(val)
+            photos.append(btn_photos[key])
+
+        # 按钮图四周预留 4px 焦点环边距，贴图时相应外移
+        btn_img = cv.create_image(bx - 4, by - 4, image=btn_photos["n"],
+                                  anchor="nw", tags="pbtn")
+        cv.create_text(bx + bw / 2.0, by + bh / 2.0, text="知道了",
+                       font=(FONT_NAME, 11, "bold"), fill="#ffffff",
+                       anchor="center", tags="pbtn")
+
+        state = {"s": "n"}
+        pressed = {"v": False}
+
+        def set_face(s):
+            if state["s"] == s:
+                return
+            state["s"] = s
+            cv.itemconfig(btn_img, image=btn_photos[s])
+
+        # 焦点环只在键盘导航（Tab）时出现，鼠标点击不显示——避免鼠标操作时
+        # 按钮四周多出一圈蓝环影响观感
+        kbd = {"v": False}
+
+        def on_enter(_e=None):
+            set_face("f" if kbd["v"] else "h")
+            cv.configure(cursor="hand2")
+
+        def on_leave(_e=None):
+            pressed["v"] = False
+            set_face("f" if kbd["v"] else "n")
+            cv.configure(cursor="")
+
+        def on_press(_e=None):
+            kbd["v"] = False
+            pressed["v"] = True
+            set_face("p")
+
+        def on_release(_e=None):
+            if pressed["v"]:
+                pressed["v"] = False
+                self.close_popup(popup)
+
+        def on_tab(_e=None):
+            kbd["v"] = True
+            set_face("f")
+
+        cv.tag_bind("pbtn", "<Enter>", on_enter)
+        cv.tag_bind("pbtn", "<Motion>", on_enter)
+        cv.tag_bind("pbtn", "<Leave>", on_leave)
+        cv.tag_bind("pbtn", "<Button-1>", on_press)
+        cv.tag_bind("pbtn", "<ButtonRelease-1>", on_release)
+        cv.bind("<Tab>", on_tab)
+        cv.bind("<Return>", lambda e: self.close_popup(popup))
+        cv.bind("<KP_Enter>", lambda e: self.close_popup(popup))
+        cv.bind("<space>", lambda e: self.close_popup(popup))
+        cv.bind("<Escape>", lambda e: self.close_popup(popup))
 
         popup.protocol("WM_DELETE_WINDOW", lambda: self.close_popup(popup))
+        popup._popup_photos = photos        # 防 GC：PhotoImage 必须持有引用
+
+        # 淡入 + 右上滑入，与主界面动效语言一致
+        try:
+            popup.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        if getattr(self, "_anim", True):
+            def enter(i=0):
+                if not popup.winfo_exists():
+                    return
+                t = min((i + 1) / 6.0, 1.0)
+                try:
+                    popup.attributes("-alpha", t)
+                    popup.geometry("%dx%d+%d+%d"
+                                   % (EXT_W, EXT_H,
+                                      EXT_X + int((1 - t) * 22 * S), EXT_Y))
+                except Exception:
+                    return
+                if i < 5:
+                    popup.after(28, enter, i + 1)
+            popup.after(30, enter)
+        else:
+            try:
+                popup.attributes("-alpha", 1.0)
+            except Exception:
+                pass
+
+        cv.focus_set()
         popup.focus_force()
         popup.lift()
-        self.flash_popup(popup, shell, 0)
+        self.flash_popup(popup, cv, bg_item, bg_items, 0)
 
-    def flash_popup(self, popup, shell, count):
-        """外框红黄闪烁 10 次后固定红色。"""
-        if not popup.winfo_exists() or count >= 20:
+    def flash_popup(self, popup, cv, bg_item, bg_items, count):
+        """呼吸描边：红↔琥珀交替，24 次（约 8 秒）后固定为红色。"""
+        if not popup.winfo_exists() or count >= 24:
             return
         try:
-            shell.configure(bg="#FFCA28" if count % 2 == 0 else "#E53935")
+            key = "a" if count % 2 == 0 else "r"
+            cv.itemconfig(bg_item, image=bg_items[key])
         except Exception:
             return
-        popup.after(320, lambda: self.flash_popup(popup, shell, count + 1))
+        popup.after(340, lambda: self.flash_popup(popup, cv, bg_item, bg_items, count + 1))
+
+
 
     def show_countdown(self, deadline, choice):
         """显示自动答题倒计时悬浮条（置顶 + 鼠标穿透，绝不遮挡点击）。
