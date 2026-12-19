@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-网课做题提醒工具 v3
+网课助手 v3
 检测猿编程 / 猿辅导素养课页面内弹出的题目条（底部"单选/提交"横条），
 识别到后弹窗提醒（仅弹窗，无声音）。
 """
@@ -68,8 +68,9 @@ WS_EX_LAYERED = 0x80000
 WS_EX_TRANSPARENT = 0x20
 SW_RESTORE = 9
 
-APP_NAME = "网课做题提醒"
-VERSION = "3.9"
+APP_NAME = "网课助手"
+OLD_APP_NAME = "网课做题提醒"   # 旧版自启动注册表键名，升级时迁移后清除
+VERSION = "3.9.1"
 
 # 单实例检测：用命名 Mutex 保证同一会话只运行一个实例
 _SINGLE_INSTANCE_HANDLE = None
@@ -103,7 +104,7 @@ def find_existing_app_window():
     @WNDENUMPROC
     def callback(hwnd, _):
         title = get_window_text(hwnd)
-        if title.startswith(APP_NAME):
+        if title.startswith(APP_NAME) or title.startswith(OLD_APP_NAME):
             found.append(hwnd)
         return True
 
@@ -1683,7 +1684,7 @@ class ReminderApp:
         self.cv.create_rectangle(33, 37, 53, 53, fill="#ffffff", outline="")
         self.cv.create_line(43, 37, 43, 53, fill=BLUE, width=2)
         self.cv.create_line(32, 55, 54, 55, fill="#ffffff", width=2)
-        self.cv.create_text(78, 26, anchor="nw", text="网课做题提醒",
+        self.cv.create_text(78, 26, anchor="nw", text=APP_NAME,
                             font=(FONT_NAME, 16, "bold"), fill=TEXT)
         self.cv.create_text(78, 52, anchor="nw", text="自动识别题目 · 及时提醒作答",
                             font=(FONT_NAME, 9), fill=MUTED)
@@ -1729,7 +1730,7 @@ class ReminderApp:
         self._paste_card(self._bg_blur, 20, 324, 420, 56, r=RADIUS_CARD)
         self.cv.create_text(36, 336, anchor="nw", text="动画自动点击",
                             font=(FONT_NAME, 10, "bold"), fill=TEXT)
-        self.cv.create_text(36, 358, anchor="nw", text="西瓜三选一点中间 · 猴子红包点中心",
+        self.cv.create_text(36, 358, anchor="nw", text="三瓜两枣 · 30金币自动点击",
                             font=(FONT_NAME, 9), fill=MUTED)
         self._create_switch(374, 338, bool(self.middle_var.get()), "middle")
 
@@ -1972,7 +1973,7 @@ class ReminderApp:
     def _egg_desc_text(self):
         if not self.egg_var.get():
             return "关闭 · 不干预屏幕点击"
-        return "已抢到 %d 个 · 自动避开紫色炸弹" % self.egg_hits
+        return "已抢到 %d 个 · 自动避开炸弹" % self.egg_hits
 
     def _on_toggle(self, _event=None):
         val = not self.autostart_var.get()
@@ -2049,11 +2050,20 @@ class ReminderApp:
                 winreg.HKEY_CURRENT_USER,
                 r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_READ,
             )
-            value, _ = winreg.QueryValueEx(key, APP_NAME)
-            winreg.CloseKey(key)
-            return bool(value)
+            try:
+                value, _ = winreg.QueryValueEx(key, APP_NAME)
+                return bool(value)
+            except FileNotFoundError:
+                # 旧版用旧软件名注册，迁移前先认出来，避免升级后开关被误判为关闭
+                value, _ = winreg.QueryValueEx(key, OLD_APP_NAME)
+                return bool(value)
         except Exception:
             return False
+        finally:
+            try:
+                winreg.CloseKey(key)
+            except Exception:
+                pass
 
     def set_autostart(self, enable):
         try:
@@ -2061,6 +2071,12 @@ class ReminderApp:
                 winreg.HKEY_CURRENT_USER,
                 r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_WRITE,
             )
+            # 无论本次开关如何，都清掉旧软件名留下的项：否则开机时会同时
+            # 启动旧版和新版两个实例，且旧 exe 可能已不存在。
+            try:
+                winreg.DeleteValue(key, OLD_APP_NAME)
+            except FileNotFoundError:
+                pass
             if enable:
                 exe = sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__)
                 winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, f'"{exe}"')
@@ -2356,7 +2372,7 @@ class ReminderApp:
                     self.hide_countdown()
                 elif kind == "egg_hits":
                     if self.egg_var.get():
-                        self.egg_desc.set("已抢到 %d 个 · 自动避开紫色炸弹" % data)
+                        self.egg_desc.set("已抢到 %d 个 · 自动避开炸弹" % data)
                 elif kind == "callback":
                     data()
         except queue.Empty:
@@ -2610,7 +2626,7 @@ class ReminderApp:
         _round_rect(c4, 0, 0, 352, 118, 10, OK_TINT)
         tk.Label(win, text="自动抢彩蛋", font=(FONT_NAME, 11, "bold"),
                  fg=OK_TEXT, bg=OK_TINT).place(x=40, y=482)
-        tk.Label(win, text="仅点好蛋，自动避开紫色炸弹；开关在主界面",
+        tk.Label(win, text="仅点好蛋，自动避开炸弹；开关在主界面",
                  font=(FONT_NAME, 9), fg=MUTED, bg=OK_TINT).place(x=40, y=504)
         egg_interval_var = tk.StringVar(value=str(self.config.get("egg_interval", 0.15)))
         tk.Label(win, text="点击间隔（秒）", font=(FONT_NAME, 9),
@@ -2633,7 +2649,7 @@ class ReminderApp:
         _round_rect(c5, 0, 0, 352, 64, 10, MIDDLE_TINT)
         tk.Label(win, text="动画自动点击", font=(FONT_NAME, 11, "bold"),
                  fg=TEXT, bg=MIDDLE_TINT).place(x=40, y=610)
-        tk.Label(win, text="西瓜三选一点中间 · 猴子红包点中心", font=(FONT_NAME, 9),
+        tk.Label(win, text="三瓜两枣 · 30金币自动点击", font=(FONT_NAME, 9),
                  fg=MUTED, bg=MIDDLE_TINT).place(x=40, y=632)
         tk.Checkbutton(win, text="启用", variable=self.middle_var,
                        font=(FONT_NAME, 9), fg=TEXT, bg=MIDDLE_TINT,

@@ -1,4 +1,4 @@
-# 网课做题提醒
+# 网课助手
 
 一个 Windows 桌面小工具：自动检测猿编程 / 猿辅导素养课页面内弹出的题目条，及时提醒孩子作答；还可选开启「自动抢彩蛋」，在课堂限时彩蛋游戏里自动点好蛋。仅弹窗提醒，无声音打扰。
 
@@ -97,7 +97,7 @@ python main.py
 打包成单文件 exe：
 
 ```bash
-pyinstaller --onefile --windowed --icon app.ico --name "网课做题提醒" main.py
+pyinstaller --onefile --windowed --icon app.ico --name "网课助手" main.py
 ```
 
 产物在 `dist/` 目录，单文件、零依赖，可拷到其他 Windows 电脑直接运行。
