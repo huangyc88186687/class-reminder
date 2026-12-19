@@ -70,7 +70,7 @@ SW_RESTORE = 9
 
 APP_NAME = "网课助手"
 OLD_APP_NAME = "网课做题提醒"   # 旧版自启动注册表键名，升级时迁移后清除
-VERSION = "4.0"
+VERSION = "4.0.1"
 
 # 单实例检测：用命名 Mutex 保证同一会话只运行一个实例
 _SINGLE_INSTANCE_HANDLE = None
@@ -2374,6 +2374,10 @@ class ReminderApp:
                     self.countdown_win.destroy()
             except Exception:
                 pass
+            # 必须清空引用：否则下次 show_countdown 对已销毁窗口调
+            # winfo_exists() 抛 TclError，会打断整条消息循环
+            self.countdown_win = None
+            self.countdown_label = None
             self.countdown_win = None
             self.countdown_label = None
 
@@ -2381,38 +2385,46 @@ class ReminderApp:
         try:
             while True:
                 kind, data = self.msg_queue.get_nowait()
-                if kind == "status":
-                    self.status_var.set(data)
-                    found = "发现题目" in data
-                    self._apply_status_style(found)
-                    self.status_title.set("发现题目，请及时作答" if found else "正在监控中")
-                    _ci = self.config.get("check_interval", 1.5)
-                    self.status_desc.set("检测到老师发题，请立即作答" if found else f"每 {_ci} 秒检测一次，发现题目立即提醒")
-                elif kind == "remind":
-                    self.show_popup()
-                elif kind == "close_popup":
-                    if self.current_popup is not None:
-                        self.close_popup(self.current_popup)
-                elif kind == "countdown":
-                    deadline, choice = data
-                    self.show_countdown(deadline, choice)
-                elif kind == "countdown_hide":
-                    self.hide_countdown()
-                elif kind == "egg_hits":
-                    if self.egg_var.get():
-                        self.egg_desc.set("已抢到 %d 个 · 自动避开炸弹" % data)
-                elif kind == "coin_add":
-                    self.coin_total += int(data or 0)
-                    self.config["coin_total"] = self.coin_total
-                    save_config(self.config)
-                    if hasattr(self, "_t_coin"):
-                        self.cv.itemconfig(self._t_coin, text=str(self.coin_total))
-                elif kind == "callback":
-                    data()
+                # 每条消息单独捕获：任何一条处理失败（如弹窗/倒计时异常）
+                # 都不能中断整个循环，否则后续 coin_add 等消息会永久积压。
+                try:
+                    self._handle_msg(kind, data)
+                except Exception:
+                    pass
         except queue.Empty:
             pass
         if self.running:
             self.root.after(200, self.process_queue)
+
+    def _handle_msg(self, kind, data):
+        if kind == "status":
+            self.status_var.set(data)
+            found = "发现题目" in data
+            self._apply_status_style(found)
+            self.status_title.set("发现题目，请及时作答" if found else "正在监控中")
+            _ci = self.config.get("check_interval", 1.5)
+            self.status_desc.set("检测到老师发题，请立即作答" if found else f"每 {_ci} 秒检测一次，发现题目立即提醒")
+        elif kind == "remind":
+            self.show_popup()
+        elif kind == "close_popup":
+            if self.current_popup is not None:
+                self.close_popup(self.current_popup)
+        elif kind == "countdown":
+            deadline, choice = data
+            self.show_countdown(deadline, choice)
+        elif kind == "countdown_hide":
+            self.hide_countdown()
+        elif kind == "egg_hits":
+            if self.egg_var.get():
+                self.egg_desc.set("已抢到 %d 个 · 自动避开炸弹" % data)
+        elif kind == "coin_add":
+            self.coin_total += int(data or 0)
+            self.config["coin_total"] = self.coin_total
+            save_config(self.config)
+            if hasattr(self, "_t_coin"):
+                self.cv.itemconfig(self._t_coin, text=str(self.coin_total))
+        elif kind == "callback":
+            data()
 
     def monitor(self):
         """每 1.5 秒全屏截图，检测底部橙色提交按钮。
