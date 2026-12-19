@@ -70,7 +70,7 @@ SW_RESTORE = 9
 
 APP_NAME = "网课助手"
 OLD_APP_NAME = "网课做题提醒"   # 旧版自启动注册表键名，升级时迁移后清除
-VERSION = "3.9.1"
+VERSION = "4.0"
 
 # 单实例检测：用命名 Mutex 保证同一会话只运行一个实例
 _SINGLE_INSTANCE_HANDLE = None
@@ -244,6 +244,14 @@ SUBMIT_TEMPLATE = cv2.imdecode(np.frombuffer(base64.b64decode(SUBMIT_TPL_B64), n
 # 橙色提交按钮 HSV 阈值
 LOWER = np.array([5, 150, 150])
 UPPER = np.array([25, 255, 255])
+
+# ---- 金币图标：内嵌游戏资源 icon_coin.png（40x40，exe 不依赖外部文件）----
+COIN_ICON_B64 = "iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAYAAACM/rhtAAAD+klEQVR4nO2YzW7bRhDH/7OkRIlWJAVF4KIGlAZBm1cIkMI+1e6hOejgvkYN+OYHyK2A/BrpIYfm4MgnCQ7QV2iCAknQBjEKtIoi06I+dnpYi1oul5QopUVa5H+SyNmZH/djdnaBj1pPtGpD7tTqw3DwLTN2AdwEeBPA1tXr3wE6B/CSCO2SV3lMO297/wpg0HaaYBww83auQERdEFr+7vRRrnbLg7n3wPwgL1giIFEXREf+7uTpMvZikQHzvhOcuC2W8mxdOOWPt1nKs+DEbTHvO4vsM3uQO7V6MBw8BPPX1sYe4NQZwgeoAFCRVbsRgceADIBpj8BhWnQ69UuV77LmZyogd2r1y+G7n5lxx3znVAH3U46AFolHhMkbwrRvY8Qv5dK1u2mQ1iFm3neC4eChCUceULzFKDTk0nCA6tlCQ6J4i0GeGQt3VCz7cFt7MDhxWwz5fexLKkDxc7k0VJZGLwTkwAQRx/43k4OFgEHbvcdSnv1TcJmQQnxlru7kEDM/iDXy3j8coHyaw23GBgzAoO00zVRS+Gz5uZZXpm9m3g7aTlN/5sYtcKD/daqA2FgMyCMCDwGZlk40CQ8QVeVTbDCcqrG6FUO020RzkDu1enD57i/dmfdldirhEWH8mhJzKUvFBkeAMx/hs/hS8MvXrs/STjTEw3BwXzciD5lwk98Ewmf54EQFMThAxTDnos4SATIjtls49Qy4PwiT3vJgQPZiM2PpLPoiuakbCd8eSPYJk/P8VRqHqq1NllgRiwbIm7oFFeyBxivALWqbjDVn0XtwSzexzT95kbHxLyEO1aJIACZjRSzzNMPIzCfjVwLTi9XhZgp/JTgbhEIjI/lrLPMeJLyO2WhfKvtXuWq6PiCmwLSvRsMWy2TRhpjOY4Dj+e9lEnBeycAey2TR5+DLNAdpK3odOTV7LJMlAiRCW7eY9ubdLjYYxQbD3WSIyupQogK4m8qXvjD0WCZLBFjyKo91I3PFiSrDvcFqg194krDIUYnavZHc6szMoLPMe3DnbY+Iurrh5I09JRS3ckI6ag+2yYxBRF29/I/Xg4SW/tdcbVGjKsO7ndxDbSIP8G6ztSqSF5ZzisGQrKifOB29JiQP8L5Iz1myT5j8qU5xs6EiT5VVzid2sJnC5yI2vETU9femO7qNazYC0RGYo5KfQ1Wep230osooVvMXtaMXIrkrER0l/JsP/N3JU4I41p/JgXL4vpR6aLLcNlijlveahyA6NSHD58I6J5eVvCDlw6whiU7Le81DW5sP/uD+3736iCB537l88ugH8yC/rgjiuLzXPCT6MbME+eCv3/4/F5imrq6A718dcLKugE9LXuWnVa+AP2pd/Q3ZVfv3mrzPBgAAAABJRU5ErkJggg=="
+
+try:
+    COIN_ICON = Image.open(_io.BytesIO(base64.b64decode(COIN_ICON_B64))).convert("RGBA")
+except Exception:
+    COIN_ICON = None
 
 # ---- 抢彩蛋：内嵌模板（截自真实游戏画面，含发光光晕，比官方干净贴图匹配更稳）----
 # 三类好蛋可点：绿条纹蛋 / 橙白火箭 / 粉红机器人；紫色星星是 bad-boom 炸弹，仅用于排除。
@@ -977,6 +985,7 @@ DEFAULT_CONFIG = {
     "egg_interval": 0.15,      # 抢彩蛋检测/点击间隔，秒
     "egg_priority": "score",   # score=按匹配分数 / near=先点离上一发最近的
     "middle_click": False,     # 动画自动点击：西瓜三选一点中间、猴子红包点中心（独立于抢彩蛋）
+    "coin_total": 0,           # 累计领取金币：彩蛋每个 1 枚，三瓜两枣每次点击 30 枚
 }
 
 
@@ -1634,6 +1643,10 @@ class ReminderApp:
         self.countdown_choice = ""
         self.config = load_config()
         self.egg_hits = 0              # 本次运行累计抢到的好蛋数
+        try:
+            self.coin_total = max(0, int(self.config.get("coin_total", 0)))
+        except Exception:
+            self.coin_total = 0
         self.egg_recent = []           # [(x, y, t)] 近期点过的位置，避免动画残留重复点
         self.egg_in_game = False       # 当前是否处于彩蛋游戏画面
 
@@ -1711,6 +1724,18 @@ class ReminderApp:
         self._t_status_desc = self.cv.create_text(
             86, 136, anchor="nw", text=self.status_desc.get(),
             font=(FONT_NAME, 9), fill=MUTED)
+
+        # ---- 累计金币（状态卡右侧，图标来自游戏资源，内嵌进 exe）----
+        if COIN_ICON is not None:
+            try:
+                _coin_ph = ImageTk.PhotoImage(COIN_ICON.resize((24, 24), Image.LANCZOS))
+                self._ui_imgs.append(_coin_ph)
+                self.cv.create_image(352, 117, image=_coin_ph, anchor="nw")
+                self._t_coin = self.cv.create_text(
+                    382, 129, anchor="center", text=str(self.coin_total),
+                    font=(FONT_NAME, 13, "bold"), fill="#C77800")
+            except Exception:
+                pass
 
         # ---- 设置卡片 / 抢彩蛋卡片 ----
         self._paste_card(self._bg_blur, 20, 180, 420, 56, r=RADIUS_CARD)
@@ -2012,6 +2037,7 @@ class ReminderApp:
                     self.monkey_next_t = now_t + 3
                     self.msg_queue.put(
                         ("status", "状态：猴子红包点击 %d/3" % (3 - pending)))
+                    self.msg_queue.put(("coin_add", 30))
         elif mid:
             fresh = all(abs(mid[0] - rx) > 80 or abs(mid[1] - ry) > 80
                         for rx, ry, _t in self.middle_hist)
@@ -2024,8 +2050,10 @@ class ReminderApp:
                         self.monkey_pending = 2
                         self.monkey_next_t = now_t + 3
                         self.msg_queue.put(("status", "状态：猴子红包点击 1/3"))
+                        self.msg_queue.put(("coin_add", 30))
                     else:
                         self.msg_queue.put(("status", "状态：已自动点击动画（西瓜·中间）"))
+                        self.msg_queue.put(("coin_add", 30))
         elif pending > 0 and now_t - getattr(self, "monkey_last_seen", 0) > 6:
             self.monkey_pending = 0
 
@@ -2373,6 +2401,12 @@ class ReminderApp:
                 elif kind == "egg_hits":
                     if self.egg_var.get():
                         self.egg_desc.set("已抢到 %d 个 · 自动避开炸弹" % data)
+                elif kind == "coin_add":
+                    self.coin_total += int(data or 0)
+                    self.config["coin_total"] = self.coin_total
+                    save_config(self.config)
+                    if hasattr(self, "_t_coin"):
+                        self.cv.itemconfig(self._t_coin, text=str(self.coin_total))
                 elif kind == "callback":
                     data()
         except queue.Empty:
@@ -2448,6 +2482,7 @@ class ReminderApp:
                             clicked += 1
                     if clicked:
                         self.msg_queue.put(("egg_hits", self.egg_hits))
+                        self.msg_queue.put(("coin_add", clicked))
                 else:
                     self.egg_in_game = False
             else:
@@ -2533,11 +2568,13 @@ class ReminderApp:
             self.stop_event.wait(wait_sec)
 
     def open_settings(self):
-        """打开设置窗口。"""
-        if getattr(self, "_settings_win", None) is not None:
+        """液态玻璃设置页：与主界面同一套渐变底 + 磨砂卡 + 自绘控件。"""
+        old = getattr(self, "_settings_win", None)
+        if old is not None:
             try:
-                if self._settings_win.winfo_exists():
-                    self._settings_win.lift()
+                if old.winfo_exists():
+                    old.lift()
+                    old.focus_force()
                     return
             except Exception:
                 pass
@@ -2545,9 +2582,9 @@ class ReminderApp:
         win = tk.Toplevel(self.root)
         self._settings_win = win
         win.title("设置")
-        win.geometry("400x714")
+        W, H = 400, 730
+        win.geometry("%dx%d" % (W, H))
         win.resizable(False, False)
-        win.configure(bg="#F7FBFF")
         try:
             win.iconphoto(True, self._icon_photo)
         except Exception:
@@ -2555,108 +2592,183 @@ class ReminderApp:
         win.transient(self.root)
         win.protocol("WM_DELETE_WINDOW", lambda: self._close_settings(win))
 
-        tk.Label(win, text="设置", font=(FONT_NAME, 16, "bold"),
-                 fg=TEXT, bg="#F7FBFF").place(x=24, y=20)
-        tk.Label(win, text="调整提醒方式与检测节奏", font=(FONT_NAME, 9),
-                 fg=MUTED, bg="#F7FBFF").place(x=24, y=48)
-        sep = tk.Frame(win, bg=LINE, height=1)
-        sep.place(x=24, y=74, width=352)
+        cv = tk.Canvas(win, width=W, height=H, highlightthickness=0, bd=0, bg=BG)
+        cv.pack(fill=tk.BOTH, expand=True)
+        imgs = []                     # PhotoImage 引用，防 GC
+        self._set_cv = cv
+        self._set_imgs = imgs
+        self._set_radios = {}
 
-        # 声音设置
-        c1 = tk.Canvas(win, width=352, height=124, highlightthickness=0, bd=0, bg="#F7FBFF")
-        c1.place(x=24, y=90)
-        _round_rect(c1, 0, 0, 352, 124, 10, CARD)
-        tk.Label(win, text="提醒声音", font=(FONT_NAME, 11, "bold"),
-                 fg=TEXT, bg=CARD).place(x=40, y=102)
+        bg = _make_bg_gradient(W, H)
+        blur = bg.filter(ImageFilter.GaussianBlur(16))
+        self._set_blur = blur
+        ph = ImageTk.PhotoImage(bg)
+        imgs.append(ph)
+        cv.create_image(0, 0, image=ph, anchor="nw")
+
+        def card(x, y, w, h, tint=(255, 255, 255), frost=0.72):
+            img = _glass_card(blur, x, y, w, h, r=RADIUS_CARD, tint=tint, frost=frost)
+            p = ImageTk.PhotoImage(img)
+            imgs.append(p)
+            cv.create_image(x - GLASS_PAD, y - GLASS_PAD, image=p, anchor="nw")
+
+        def label(x, y, text, size=10, bold=False, color=TEXT, anchor="nw"):
+            return cv.create_text(
+                x, y, anchor=anchor, text=text,
+                font=(FONT_NAME, size, "bold") if bold else (FONT_NAME, size),
+                fill=color)
+
+        def pick(group, value):
+            for val, (outer, dot, _txt) in self._set_radios.get(group, []):
+                if val == value:
+                    cv.itemconfig(dot, state="normal")
+                    cv.itemconfig(outer, outline=BLUE, width=2)
+                else:
+                    cv.itemconfig(dot, state="hidden")
+                    cv.itemconfig(outer, outline=EDGE_CONTROL, width=1.5)
+
+        def radio(group, value, x, y, text, var, size=10):
+            tag = "r_%s_%s" % (group, value)
+            outer = cv.create_oval(x - 7, y - 7, x + 7, y + 7,
+                                   outline=EDGE_CONTROL, width=1.5, tags=tag)
+            dot = cv.create_oval(x - 4, y - 4, x + 4, y + 4,
+                                 fill=BLUE, outline="", state="hidden", tags=tag)
+            txt = cv.create_text(x + 16, y, anchor="w", text=text,
+                                 font=(FONT_NAME, size), fill=TEXT, tags=tag)
+            self._set_radios.setdefault(group, []).append((value, (outer, dot, txt)))
+            cv.tag_bind(tag, "<Button-1>",
+                        lambda e, g=group, v=value, vr=var: (vr.set(v), pick(g, v)))
+            cv.tag_bind(tag, "<Enter>", lambda e: cv.configure(cursor="hand2"))
+            cv.tag_bind(tag, "<Leave>", lambda e: cv.configure(cursor=""))
+            pick(group, var.get())
+
+        def number(x, y, w, var, from_, to, step, tint_rgb, size=10):
+            face = _frost_hex(blur, x, y, w, 28, tint_rgb, 0.72)
+            sp = tk.Spinbox(
+                cv, from_=from_, to=to, increment=step, textvariable=var,
+                width=1, font=(FONT_NAME, size), bg=face, fg=TEXT,
+                relief=tk.FLAT, bd=0, highlightthickness=1,
+                highlightbackground=LINE, buttonbackground=face, cursor="hand2")
+            cv.create_window(x, y, window=sp, anchor="nw", width=w, height=28)
+            return sp
+
+        def button(x, y, w, h, text, cmd, primary=False):
+            face = BLUE_DARK if primary else "#F3F7FC"
+            hot = BLUE_DEEP if primary else BLUE_LIGHT
+            faces = [_render_popup_button(w, h, RADIUS_BTN, face),
+                     _render_popup_button(w, h, RADIUS_BTN, hot)]
+            photos = [ImageTk.PhotoImage(i) for i in faces]
+            imgs.extend(photos)
+            tag = "sb_%d_%d" % (x, y)
+            item = cv.create_image(x, y, image=photos[0], anchor="nw", tags=tag)
+            cv.create_text(x + w / 2.0, y + h / 2.0, text=text, anchor="center",
+                           font=(FONT_NAME, 11, "bold") if primary else (FONT_NAME, 11),
+                           fill="#ffffff" if primary else TEXT, tags=tag)
+            cv.tag_bind(tag, "<Button-1>",
+                        lambda e: (cv.itemconfig(item, image=photos[1]), cmd()))
+            cv.tag_bind(tag, "<ButtonRelease-1>",
+                        lambda e: cv.itemconfig(item, image=photos[0]))
+            cv.tag_bind(tag, "<Enter>", lambda e: cv.configure(cursor="hand2"))
+            cv.tag_bind(tag, "<Leave>", lambda e: (cv.itemconfig(item, image=photos[0]),
+                                                   cv.configure(cursor="")))
+
+        def switch(x, y, on, cmd):
+            tag = "ss_%d_%d" % (x, y)
+            parts = []
+
+            def draw(state):
+                for i in parts:
+                    cv.delete(i)
+                parts[:] = []
+                col = BLUE if state else "#D5DCE8"
+                x1, y1, x2, y2 = x, y + 4, x + 48, y + 24
+                r = 10
+                parts.extend([
+                    cv.create_rectangle(x1 + r, y1, x2 - r, y2, fill=col, outline=""),
+                    cv.create_rectangle(x1, y1 + r, x2, y2 - r, fill=col, outline=""),
+                    cv.create_oval(x1, y1, x1 + 2 * r, y1 + 2 * r, fill=col, outline=""),
+                    cv.create_oval(x2 - 2 * r, y1, x2, y1 + 2 * r, fill=col, outline=""),
+                    cv.create_oval(x1, y2 - 2 * r, x1 + 2 * r, y2, fill=col, outline=""),
+                    cv.create_oval(x2 - 2 * r, y2 - 2 * r, x2, y2, fill=col, outline=""),
+                ])
+                kx = x + 36 if state else x + 12
+                parts.append(cv.create_oval(kx, y + 6, kx + 18, y + 24,
+                                            fill="#ffffff", outline=EDGE_CONTROL))
+            state = {"v": on}
+            draw(on)
+            hit = cv.create_rectangle(x - 4, y, x + 52, y + 28,
+                                      fill="", outline="", tags=tag)
+
+            def toggle(_e=None):
+                state["v"] = not state["v"]
+                draw(state["v"])
+                cmd()
+
+            cv.tag_bind(tag, "<Button-1>", toggle)
+            cv.tag_bind(tag, "<Enter>", lambda e: cv.configure(cursor="hand2"))
+            cv.tag_bind(tag, "<Leave>", lambda e: cv.configure(cursor=""))
+            return hit
+
+        # ---- 标题区（与主界面品牌区同一视觉语言）----
+        cv.create_oval(22, 18, 58, 54, fill=BLUE, outline="")
+        cv.create_rectangle(30, 27, 50, 43, fill="#ffffff", outline="")
+        cv.create_line(40, 27, 40, 43, fill=BLUE, width=2)
+        cv.create_line(29, 45, 51, 45, fill="#ffffff", width=2)
+        label(68, 18, "设置", size=17, bold=True)
+        label(68, 48, "调整提醒方式与检测节奏", size=9, color=MUTED)
+        cv.create_line(20, 80, 380, 80, fill="#C6DCF0")
+
+        # ---- 提醒声音 ----
+        card(20, 92, 360, 118)
+        label(38, 104, "提醒声音", size=12, bold=True)
         sound_var = tk.StringVar(value=self.config.get("sound", "chime"))
-        sounds = [("off", "关闭（静音）"), ("system", "系统提示音"), ("chime", "叮咚双音")]
-        for i, (val, label) in enumerate(sounds):
-            tk.Radiobutton(win, text=label, variable=sound_var, value=val,
-                           font=(FONT_NAME, 10), fg=TEXT, bg=CARD,
-                           activebackground=CARD, selectcolor="#E8F4FE",
-                           highlightthickness=0).place(x=56, y=128 + i * 26)
+        for i, (val, text) in enumerate((("off", "关闭（静音）"),
+                                         ("system", "系统提示音"),
+                                         ("chime", "叮咚双音"))):
+            radio("sound", val, 48, 138 + i * 24, text, sound_var)
 
-        # 间隔设置
-        c2 = tk.Canvas(win, width=352, height=116, highlightthickness=0, bd=0, bg="#F7FBFF")
-        c2.place(x=24, y=226)
-        _round_rect(c2, 0, 0, 352, 116, 10, CARD)
-        tk.Label(win, text="检测间隔（秒）", font=(FONT_NAME, 10, "bold"),
-                 fg=TEXT, bg=CARD).place(x=40, y=238)
+        # ---- 检测节奏 ----
+        card(20, 222, 360, 116)
+        label(38, 234, "检测间隔（秒）", size=11, bold=True)
         check_var = tk.StringVar(value=str(self.config.get("check_interval", 1.5)))
-        tk.Spinbox(win, from_=0.5, to=30.0, increment=0.5, textvariable=check_var,
-                   width=8, font=(FONT_NAME, 10),
-                   relief=tk.FLAT, highlightbackground=LINE, highlightthickness=1).place(x=270, y=234)
-        tk.Label(win, text="屏幕检测频率，越小反应越快", font=(FONT_NAME, 9),
-                 fg=MUTED, bg=CARD).place(x=40, y=262)
-
-        tk.Label(win, text="重复提醒间隔（分钟）", font=(FONT_NAME, 10, "bold"),
-                 fg=TEXT, bg=CARD).place(x=40, y=292)
+        number(250, 230, 110, check_var, 0.5, 30.0, 0.5, (255, 255, 255))
+        label(38, 262, "屏幕检测频率，越小反应越快", size=9, color=MUTED)
+        label(38, 286, "重复提醒间隔（分钟）", size=11, bold=True)
         repeat_var = tk.StringVar(value=str(self.config.get("repeat_interval", 3)))
-        tk.Spinbox(win, from_=0, to=60, increment=1, textvariable=repeat_var,
-                   width=8, font=(FONT_NAME, 10),
-                   relief=tk.FLAT, highlightbackground=LINE, highlightthickness=1).place(x=270, y=288)
-        tk.Label(win, text="题目未做时每隔多久再提醒一次，0 为不重复",
-                 font=(FONT_NAME, 9), fg=MUTED, bg=CARD).place(x=40, y=316)
+        number(250, 282, 110, repeat_var, 0, 60, 1, (255, 255, 255))
+        label(38, 314, "题目未做时每隔多久再提醒一次，0 为不重复", size=9, color=MUTED)
 
-        # 超时自动答题设置
-        c3 = tk.Canvas(win, width=352, height=110, highlightthickness=0, bd=0, bg="#F7FBFF")
-        c3.place(x=24, y=350)
-        _round_rect(c3, 0, 0, 352, 110, 10, WARN_TINT)
-        tk.Label(win, text="超时自动答题", font=(FONT_NAME, 11, "bold"),
-                 fg=WARN_TEXT, bg=WARN_TINT).place(x=40, y=362)
-        tk.Label(win, text="超时未作答时自动选择固定选项并提交", font=(FONT_NAME, 9),
-                 fg=MUTED, bg=WARN_TINT).place(x=40, y=384)
+        # ---- 超时自动答题 ----
+        card(20, 350, 360, 112, tint=_hex_rgb(WARN_TINT))
+        label(38, 362, "超时自动答题", size=12, bold=True, color=WARN_TEXT)
+        label(38, 384, "超时未作答时自动选择固定选项并提交", size=9, color=MUTED)
         answer_var = tk.StringVar(value=str(self.config.get("auto_answer", "off")))
-        for i, (val, label) in enumerate([("off", "关闭"), ("A", "选 A"), ("B", "选 B"),
-                                          ("C", "选 C"), ("D", "选 D")]):
-            tk.Radiobutton(win, text=label, variable=answer_var, value=val,
-                           font=(FONT_NAME, 9), fg=TEXT, bg=WARN_TINT,
-                           activebackground=WARN_TINT, selectcolor=WARN_ACCENT,
-                           highlightthickness=0).place(x=30 + i * 65, y=408)
+        for i, (val, text) in enumerate((("off", "关闭"), ("A", "选 A"), ("B", "选 B"),
+                                         ("C", "选 C"), ("D", "选 D"))):
+            radio("answer", val, 48 + i * 64, 410, text, answer_var, size=9)
+        label(38, 438, "等待(秒)", size=9)
         delay_var = tk.StringVar(value=str(self.config.get("auto_delay", 10)))
-        tk.Label(win, text="等待(秒)", font=(FONT_NAME, 9),
-                 fg=TEXT, bg=WARN_TINT).place(x=40, y=434)
-        tk.Spinbox(win, from_=2, to=120, increment=1, textvariable=delay_var,
-                   width=7, font=(FONT_NAME, 9),
-                   relief=tk.FLAT, highlightbackground=LINE, highlightthickness=1).place(x=105, y=430)
+        number(108, 434, 90, delay_var, 2, 120, 1, _hex_rgb(WARN_TINT), size=9)
 
-        # 抢彩蛋设置
-        c4 = tk.Canvas(win, width=352, height=118, highlightthickness=0, bd=0, bg="#F7FBFF")
-        c4.place(x=24, y=470)
-        _round_rect(c4, 0, 0, 352, 118, 10, OK_TINT)
-        tk.Label(win, text="自动抢彩蛋", font=(FONT_NAME, 11, "bold"),
-                 fg=OK_TEXT, bg=OK_TINT).place(x=40, y=482)
-        tk.Label(win, text="仅点好蛋，自动避开炸弹；开关在主界面",
-                 font=(FONT_NAME, 9), fg=MUTED, bg=OK_TINT).place(x=40, y=504)
+        # ---- 自动抢彩蛋 ----
+        card(20, 474, 360, 118, tint=_hex_rgb(OK_TINT))
+        label(38, 486, "自动抢彩蛋", size=12, bold=True, color=OK_TEXT)
+        label(38, 508, "仅点好蛋，自动避开炸弹；开关在主界面", size=9, color=MUTED)
+        label(38, 532, "点击间隔（秒）", size=9)
         egg_interval_var = tk.StringVar(value=str(self.config.get("egg_interval", 0.15)))
-        tk.Label(win, text="点击间隔（秒）", font=(FONT_NAME, 9),
-                 fg=TEXT, bg=OK_TINT).place(x=40, y=528)
-        tk.Spinbox(win, from_=0.05, to=1.00, increment=0.05, textvariable=egg_interval_var,
-                   width=7, font=(FONT_NAME, 9),
-                   relief=tk.FLAT, highlightbackground=LINE, highlightthickness=1).place(x=140, y=524)
+        number(140, 528, 90, egg_interval_var, 0.05, 1.0, 0.05, _hex_rgb(OK_TINT), size=9)
+        label(38, 562, "优先顺序", size=9)
         egg_prio_var = tk.StringVar(value=str(self.config.get("egg_priority", "score")))
-        tk.Label(win, text="优先顺序", font=(FONT_NAME, 9),
-                 fg=TEXT, bg=OK_TINT).place(x=40, y=556)
-        for i, (val, label) in enumerate([("score", "识别最准"), ("near", "就近连点")]):
-            tk.Radiobutton(win, text=label, variable=egg_prio_var, value=val,
-                           font=(FONT_NAME, 9), fg=TEXT, bg=OK_TINT,
-                           activebackground=OK_TINT, selectcolor=OK_ACCENT,
-                           highlightthickness=0).place(x=140 + i * 100, y=552)
+        radio("eggprio", "score", 148, 562, "识别最准", egg_prio_var, size=9)
+        radio("eggprio", "near", 258, 562, "就近连点", egg_prio_var, size=9)
 
-        # 动画自动点击设置（独立于抢彩蛋）
-        c5 = tk.Canvas(win, width=352, height=64, highlightthickness=0, bd=0, bg="#F7FBFF")
-        c5.place(x=24, y=598)
-        _round_rect(c5, 0, 0, 352, 64, 10, MIDDLE_TINT)
-        tk.Label(win, text="动画自动点击", font=(FONT_NAME, 11, "bold"),
-                 fg=TEXT, bg=MIDDLE_TINT).place(x=40, y=610)
-        tk.Label(win, text="三瓜两枣 · 30金币自动点击", font=(FONT_NAME, 9),
-                 fg=MUTED, bg=MIDDLE_TINT).place(x=40, y=632)
-        tk.Checkbutton(win, text="启用", variable=self.middle_var,
-                       font=(FONT_NAME, 9), fg=TEXT, bg=MIDDLE_TINT,
-                       activebackground=MIDDLE_TINT, selectcolor="#FFFFFF",
-                       highlightthickness=0).place(x=296, y=614)
+        # ---- 动画自动点击 ----
+        card(20, 604, 360, 64, tint=_hex_rgb(MIDDLE_TINT))
+        label(38, 616, "动画自动点击", size=12, bold=True)
+        label(38, 638, "三瓜两枣 · 30金币自动点击", size=9, color=MUTED)
+        switch(320, 620, bool(self.middle_var.get()), self._on_middle_toggle)
 
-        # 试听 + 保存
+        # ---- 试听 / 保存 ----
         def try_sound():
             play_sound(sound_var.get())
 
@@ -2691,38 +2803,33 @@ class ReminderApp:
             egg_prio = egg_prio_var.get()
             if egg_prio not in ("score", "near"):
                 egg_prio = "score"
-            self.config = {
+            # update 而非整体赋值：保留 coin_total 等本页未展示的累计字段
+            self.config.update({
                 "sound": sound_var.get(), "check_interval": ci, "repeat_interval": ri,
                 "auto_answer": ans, "auto_delay": delay,
                 "egg_catch": bool(self.egg_var.get()),
                 "egg_interval": egg_iv, "egg_priority": egg_prio,
                 "middle_click": bool(self.middle_var.get()),
-            }
+                "coin_total": self.coin_total,
+            })
             save_config(self.config)
-            # 重置自动答题状态，让新配置立即对当前题目生效
             self.question_start_time = time.time()
             self.auto_answered = False
-            # 关掉旧的倒计时条；若仍开启自动答题，监控线程下一轮会重新显示
             self.msg_queue.put(("countdown_hide", None))
-            # 立即刷新主界面文案，避免仍显示旧间隔
             try:
                 found = self.prompt_active
                 self._apply_status_style(found)
                 self.status_title.set("发现题目，请及时作答" if found else "正在监控中")
                 self.status_desc.set(
                     "检测到老师发题，请立即作答" if found
-                    else "每 %g 秒检测一次，发现题目立即提醒" % ci
-                )
+                    else "每 %g 秒检测一次，发现题目立即提醒" % ci)
             except Exception:
                 pass
             self._close_settings(win)
 
-        tk.Button(win, text="试听", command=try_sound, font=(FONT_NAME, 10),
-                  bg=CARD, fg=MUTED, relief=tk.FLAT, bd=0, cursor="hand2",
-                  highlightbackground=LINE, highlightthickness=1).place(x=24, y=668, width=90, height=34)
-        tk.Button(win, text="保存", command=do_save, font=(FONT_NAME, 11, "bold"),
-                  bg=BLUE_DARK, fg="#ffffff", activebackground=BLUE_DEEP, activeforeground="#ffffff",
-                  relief=tk.FLAT, bd=0, cursor="hand2").place(x=286, y=668, width=90, height=34)
+        self._settings_save = do_save   # 暴露给自动化测试直接调用，避免依赖合成鼠标事件
+        button(20, 682, 100, 34, "试听", try_sound)
+        button(280, 682, 100, 34, "保存", do_save, primary=True)
 
     def _close_settings(self, win):
         self._settings_win = None

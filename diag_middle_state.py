@@ -40,7 +40,8 @@ assert len(events) == 1, events
 T[0] = 3.2
 app._middle_click_tick(MONKEY, 3.2, IMG)
 assert events[-1] == (3.2, "CLICK(100,100)") and app.monkey_pending == 1
-assert app.msg_queue.msgs[-1] == ("status", "状态：猴子红包点击 2/3")
+assert app.msg_queue.msgs[-2] == ("status", "状态：猴子红包点击 2/3")
+assert app.msg_queue.msgs[-1] == ("coin_add", 30)
 for t in (3.6, 4.0, 4.4, 4.8, 5.2, 5.6, 6.0):
     T[0] = t
     app._middle_click_tick(MONKEY, t, IMG)
@@ -48,7 +49,8 @@ assert len(events) == 2, events
 T[0] = 6.4
 app._middle_click_tick(MONKEY, 6.4, IMG)
 assert events[-1] == (6.4, "CLICK(100,100)") and app.monkey_pending == 0
-assert app.msg_queue.msgs[-1] == ("status", "状态：猴子红包点击 3/3")
+assert app.msg_queue.msgs[-2] == ("status", "状态：猴子红包点击 3/3")
+assert app.msg_queue.msgs[-1] == ("coin_add", 30)
 assert [e[0] for e in events] == [0.0, 3.2, 6.4]
 print("场景1 OK：猴子点击时刻", [e[0] for e in events])
 
