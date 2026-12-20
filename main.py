@@ -70,7 +70,7 @@ SW_RESTORE = 9
 
 APP_NAME = "网课助手"
 OLD_APP_NAME = "网课做题提醒"   # 旧版自启动注册表键名，升级时迁移后清除
-VERSION = "4.0.1"
+VERSION = "4.0.2"
 
 # 单实例检测：用命名 Mutex 保证同一会话只运行一个实例
 _SINGLE_INSTANCE_HANDLE = None
@@ -1591,6 +1591,31 @@ def _render_popup_bg(w, h, r=POPUP_R, icon_px=0, icon_x=0, icon_y=0,
     return out
 
 
+def _render_switch_track(w, h, color):
+    """抗锯齿开关轨道：4× 超采样后缩小。
+
+    Tkinter 原生 Canvas 在 Windows 无抗锯齿，轨道靠矩形+椭圆拼合，
+    放大后边缘全是锯齿。PIL 超采样渲染再缩回，边缘平滑。
+    """
+    ss = 4
+    img = Image.new("RGB", (w * ss, h * ss), (255, 255, 255))
+    ImageDraw.Draw(img).rounded_rectangle(
+        [0, 0, w * ss - 1, h * ss - 1], radius=h * ss // 2,
+        fill=_hex_rgb(color))
+    return img.resize((w, h), Image.LANCZOS)
+
+
+def _render_switch_knob(d=18):
+    """抗锯齿开关滑块：白圆 + 浅灰描边，透明底。"""
+    ss = 4
+    img = Image.new("RGBA", (d * ss, d * ss), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse([1, 1, d * ss - 2, d * ss - 2],
+                 fill=(255, 255, 255, 255), outline=_hex_rgb(EDGE_CONTROL) + (255,),
+                 width=1 * ss)
+    return img.resize((d, d), Image.LANCZOS)
+
+
 def _render_popup_button(w, h, r, fill, focus=False):
     """弹窗主按钮：圆角实心红 + 顶部微高光。
 
@@ -1874,26 +1899,29 @@ class ReminderApp:
         self._status_cur_img = tgt
 
     def _create_switch(self, x, y, on, name):
-        """在主画布创建玻璃开关。轨道圆角矩形拼合，滑块可 120ms 缓动。"""
+        """在主画布创建玻璃开关。轨道/滑块均为 PIL 4× 超采样渲染，边缘平滑。"""
         color = BLUE if on else SWITCH_OFF
-        x1, y1, x2, y2 = x + 1, y + 4, x + 51, y + 26
+        x1, y1, w, h = x + 1, y + 4, 50, 22
         tag = "sw_" + name
-        ids = [
-            self.cv.create_rectangle(x1 + 11, y1, x2 - 11, y2, fill=color, outline="", tags=tag),
-            self.cv.create_rectangle(x1, y1 + 11, x2, y2 - 11, fill=color, outline="", tags=tag),
-            self.cv.create_oval(x1, y1, x1 + 22, y1 + 22, fill=color, outline="", tags=tag),
-            self.cv.create_oval(x2 - 22, y1, x2, y1 + 22, fill=color, outline="", tags=tag),
-            self.cv.create_oval(x1, y2 - 22, x1 + 22, y2, fill=color, outline="", tags=tag),
-            self.cv.create_oval(x2 - 22, y2 - 22, x2, y2, fill=color, outline="", tags=tag),
-        ]
+
+        # 轨道两态预渲染，切换时换图；不再用矩形+椭圆拼合（Windows 下锯齿明显）
+        track_pils = {"on": _render_switch_track(w, h, BLUE),
+                      "off": _render_switch_track(w, h, SWITCH_OFF)}
+        track_photos = {k: ImageTk.PhotoImage(v) for k, v in track_pils.items()}
+        self._ui_imgs.extend(track_photos.values())
+        ids = [self.cv.create_image(x1, y1, image=track_photos["on" if on else "off"],
+                                    anchor="nw", tags=tag)]
+
+        knob_photo = ImageTk.PhotoImage(_render_switch_knob(18))
+        self._ui_imgs.append(knob_photo)
         pos = 30 if on else 4
-        knob = self.cv.create_oval(x + pos, y + 6, x + pos + 18, y + 24,
-                                   fill="#ffffff", outline=EDGE_CONTROL, tags=tag)
+        knob = self.cv.create_image(x + pos, y + 6, image=knob_photo,
+                                    anchor="nw", tags=tag)
         handler = {"autostart": self._on_toggle, "egg": self._on_egg_toggle,
                    "middle": self._on_middle_toggle}[name]
         self._switches[name] = {"ids": ids, "knob": knob, "x": x, "y": y,
                                 "pos": pos, "color": color, "on": on, "anim": None,
-                                "cmd": handler}
+                                "cmd": handler, "track_photos": track_photos}
         self.cv.tag_bind(tag, "<Button-1>", handler)
         self.cv.tag_bind(tag, "<Enter>", lambda e: self.cv.configure(cursor="hand2"))
         self.cv.tag_bind(tag, "<Leave>", lambda e: self.cv.configure(cursor=""))
@@ -1912,30 +1940,33 @@ class ReminderApp:
                     pass
         x, y = sw["x"], sw["y"]
         p0, p1 = sw["pos"], (30 if on else 4)
-        c0, c1 = sw["color"], (BLUE if on else SWITCH_OFF)
         knob, ids = sw["knob"], sw["ids"]
-        if not self._anim:
-            self.cv.coords(knob, x + p1, y + 6, x + p1 + 18, y + 24)
+        photos = sw["track_photos"]
+
+        def set_track(key):
             for iid in ids:
-                self.cv.itemconfig(iid, fill=c1)
-            sw["pos"], sw["color"] = p1, c1
+                self.cv.itemconfig(iid, image=photos[key])
+
+        if not self._anim:
+            self.cv.coords(knob, x + p1, y + 6)
+            set_track("on" if on else "off")
+            sw["pos"], sw["color"] = p1, (BLUE if on else SWITCH_OFF)
             sw["anim"] = None
             return
 
         def frame(i):
             t = i / 5.0
             px = p0 + (p1 - p0) * t
-            self.cv.coords(knob, x + px, y + 6, x + px + 18, y + 24)
-            col = _lerp_color(c0, c1, t)
-            for iid in ids:
-                self.cv.itemconfig(iid, fill=col)
+            self.cv.coords(knob, x + px, y + 6)
+            # 轨道在中点换图：位移过半时切色，视觉上更自然
+            set_track("on" if (t >= 0.5) == on else "off")
             if i < 5:
                 sw["anim"] = self.root.after(24, frame, i + 1)
             else:
                 sw["anim"] = None
 
         frame(1)
-        sw["pos"], sw["color"] = p1, c1
+        sw["pos"], sw["color"] = p1, (BLUE if on else SWITCH_OFF)
 
     def _glass_button(self, x, y, w, h, text, command, primary=False,
                       font=(FONT_NAME, 11)):
@@ -2017,10 +2048,16 @@ class ReminderApp:
         """动画自动点击状态机，每轮检测调用一次。
 
         mid 为 detect_middle_click 结果（None 或 (x, y, kind)）。
-        - 西瓜：90 秒内同位置（±80px）只点一次；
+        - 西瓜：同一轮动画内同位置（±80px）只点一次；动画消失 2 秒后视为
+          新一轮，清空位置记忆——否则 90 秒记忆会吞掉后续轮次导致金币漏算。
         - 猴子接红包：共 3 次，首点后隔 3 秒补点两次；场景消失超过 6 秒取消
           剩余补点，避免在已切换的页面上盲点。
         """
+        # 场景消失 2 秒 → 新一轮，清空同位置记忆（关键：防漏算）
+        if mid:
+            self.middle_last_seen = now_t
+        elif now_t - getattr(self, "middle_last_seen", 0) > 2.0:
+            self.middle_hist = []
         self.middle_hist = [r for r in getattr(self, "middle_hist", [])
                             if now_t - r[2] < 90]
         pending = getattr(self, "monkey_pending", 0)
@@ -2686,26 +2723,26 @@ class ReminderApp:
 
         def switch(x, y, on, cmd):
             tag = "ss_%d_%d" % (x, y)
+            # 轨道/滑块 PIL 超采样渲染（与主界面同一套抗锯齿绘制）
+            photos = {
+                "on": ImageTk.PhotoImage(_render_switch_track(48, 20, BLUE)),
+                "off": ImageTk.PhotoImage(_render_switch_track(48, 20, SWITCH_OFF)),
+            }
+            knob_photo = ImageTk.PhotoImage(_render_switch_knob(18))
+            imgs.extend(photos.values())
+            imgs.append(knob_photo)
             parts = []
 
             def draw(state):
                 for i in parts:
                     cv.delete(i)
                 parts[:] = []
-                col = BLUE if state else "#D5DCE8"
-                x1, y1, x2, y2 = x, y + 4, x + 48, y + 24
-                r = 10
-                parts.extend([
-                    cv.create_rectangle(x1 + r, y1, x2 - r, y2, fill=col, outline=""),
-                    cv.create_rectangle(x1, y1 + r, x2, y2 - r, fill=col, outline=""),
-                    cv.create_oval(x1, y1, x1 + 2 * r, y1 + 2 * r, fill=col, outline=""),
-                    cv.create_oval(x2 - 2 * r, y1, x2, y1 + 2 * r, fill=col, outline=""),
-                    cv.create_oval(x1, y2 - 2 * r, x1 + 2 * r, y2, fill=col, outline=""),
-                    cv.create_oval(x2 - 2 * r, y2 - 2 * r, x2, y2, fill=col, outline=""),
-                ])
-                kx = x + 36 if state else x + 12
-                parts.append(cv.create_oval(kx, y + 6, kx + 18, y + 24,
-                                            fill="#ffffff", outline=EDGE_CONTROL))
+                parts.append(cv.create_image(x, y + 4,
+                                             image=photos["on" if state else "off"],
+                                             anchor="nw"))
+                kx = x + 30 if state else x + 4
+                parts.append(cv.create_image(kx, y + 5, image=knob_photo, anchor="nw"))
+
             state = {"v": on}
             draw(on)
             hit = cv.create_rectangle(x - 4, y, x + 52, y + 28,

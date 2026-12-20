@@ -87,4 +87,24 @@ T[0] = 300.0
 app._middle_click_tick(MONKEY, 300.0, IMG)
 assert app.monkey_pending == 2
 print("场景4 OK：新一轮猴子正常触发")
+
+# 场景5（漏算回归）：西瓜动画消失后重新出现，即使间隔 <90 秒也应再次计入金币
+events[:] = []
+app.middle_hist = []
+app.monkey_pending = 0
+app.middle_last_seen = 0
+T[0] = 400.0
+app._middle_click_tick(MELON, 400.0, IMG)          # 第一轮点击
+assert len(events) == 1
+app._middle_click_tick(None, 400.4, IMG)           # 动画消失
+T[0] = 401.0
+app._middle_click_tick(None, 401.0, IMG)           # 消失 1 秒，仍在同轮宽限
+assert len(events) == 1
+T[0] = 403.0
+app._middle_click_tick(None, 403.0, IMG)           # 消失 3 秒 → 清空记忆
+app._middle_click_tick(MELON, 403.0, IMG)          # 第二轮出现，应能再点
+assert len(events) == 2, events
+coins = [x for x in app.msg_queue.msgs if x[0] == "coin_add"]
+assert len(coins) >= 2, coins
+print("场景5 OK：动画消失后新一轮重新计入金币（共 %d 次点击）" % len(events))
 print("ALL_PASS")
